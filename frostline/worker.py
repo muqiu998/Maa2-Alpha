@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from demo_data import build_demo_snapshot
 from progress import ProgressStore, default_data_paths, load_config
 from run_health import recent_guard_warnings
 
@@ -59,38 +60,51 @@ class DataWorker(threading.Thread):
     def run(self) -> None:  # pragma: no cover - exercised by the desktop UI
         try:
             loaded_config = load_config(self.project_dir)
-            store = ProgressStore(loaded_config)
-            runtime_dir = self.runtime_dir or Path(store.config["runtime_dir"] or default_data_paths(self.project_dir)["runtime_dir"])
+            discovered = default_data_paths(self.project_dir)
+            store = ProgressStore({**discovered, **loaded_config})
+            runtime_dir = self.runtime_dir or Path(store.config["runtime_dir"] or discovered["runtime_dir"])
+            init_error = None
         except Exception as error:  # noqa: BLE001
-            with self._lock:
-                self._error = f"无法初始化数据读取器：{error}"
-            return
+            store = None
+            runtime_dir = None
+            init_error = f"无法初始化数据读取器：{error}"
 
         while not self._stop_event.is_set():
             with self._lock:
                 selected = self._selected
                 auto_refresh = self._auto_refresh
-            try:
-                overview = store.get_state(None)
-                if selected and selected != overview.get("current_chapter_key"):
-                    chapter_state = store.get_state(selected)
-                else:
-                    chapter_state = overview
-                snapshot = {
-                    "overview": overview,
-                    "chapter": chapter_state,
-                    "selected_requested": selected,
-                    "selected_key": chapter_state.get("chapter", {}).get("key"),
-                    "loaded_at": time.time(),
-                    "generated_at": chapter_state.get("generated_at") or overview.get("generated_at"),
-                    "guard_warnings": recent_guard_warnings(runtime_dir),
-                }
-                with self._lock:
-                    self._snapshot = snapshot
-                    self._error = None
-            except Exception as error:  # noqa: BLE001 - the UI displays the failure
-                with self._lock:
-                    self._error = str(error)
+            snapshot = None
+            problem = init_error
+            if store is not None and runtime_dir is not None:
+                try:
+                    # A real-data snapshot replaces the demo automatically; demo
+                    # chapter selections must not be sent to the real store.
+                    real_selected = None if selected and selected.startswith("demo_") else selected
+                    overview = store.get_state(None)
+                    if real_selected and real_selected != overview.get("current_chapter_key"):
+                        chapter_state = store.get_state(real_selected)
+                    else:
+                        chapter_state = overview
+                    snapshot = {
+                        "overview": overview,
+                        "chapter": chapter_state,
+                        "selected_requested": selected,
+                        "selected_key": chapter_state.get("chapter", {}).get("key"),
+                        "loaded_at": time.time(),
+                        "generated_at": chapter_state.get("generated_at") or overview.get("generated_at"),
+                        "guard_warnings": recent_guard_warnings(runtime_dir),
+                        "source_mode": "real",
+                    }
+                except Exception as error:  # noqa: BLE001 - keep retrying, demo keeps the UI usable
+                    problem = str(error)
+            if snapshot is None:
+                # Never present this as a failed/blank first run. It is clearly
+                # labeled synthetic content, and the loop keeps looking for real
+                # user-supplied data on every refresh.
+                snapshot = build_demo_snapshot(selected, real_problem=problem, now=time.time())
+            with self._lock:
+                self._snapshot = snapshot
+                self._error = None
 
             if auto_refresh:
                 self._refresh.wait(self.interval)

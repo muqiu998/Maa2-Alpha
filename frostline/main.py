@@ -26,6 +26,7 @@ from imgui_bundle import hello_imgui, imgui, immapp, ImVec2
 
 from chat_worker import FrostlineChatWorker
 from data_setup import pick_folder, pick_json_file, save_selection
+from demo_data import DEMO_NOTICE, build_demo_snapshot
 from job_library import DeleteConfirmation, JOB_DELETE_CONFIRM_SECONDS, JobLibrary
 from progress import ProgressStore, default_data_paths, load_config
 from run_health import recent_guard_warnings
@@ -40,7 +41,7 @@ CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.1.0-alpha"
+VERSION = "0.1.0-alpha.1"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {
@@ -1191,10 +1192,11 @@ class FrostlineApp:
         # bottom status block
         live_y = y + h - 64.0
         p.line(x + 18.0, live_y, x + w - 18.0, live_y, pack(180, 215, 245, 0.13), 1.0)
-        live = self.snapshot is not None and self.settings["auto_refresh"] and self.worker_error is None
+        is_demo = bool(self.snapshot is not None and self.snapshot.get("source_mode") == "demo")
+        live = self.snapshot is not None and self.settings["auto_refresh"] and self.worker_error is None and not is_demo
         if self.worker_error:
             live_color = pack(*ERROR)
-        elif not self.settings["auto_refresh"]:
+        elif is_demo or not self.settings["auto_refresh"]:
             live_color = pack(*WARN)
         else:
             live_color = pack(*SUCCESS)
@@ -1205,33 +1207,52 @@ class FrostlineApp:
             state_text = "连接异常"
         elif self.snapshot is None:
             state_text = "正在读取"
+        elif is_demo:
+            state_text = "原创演示运行中" if self.settings["auto_refresh"] else "演示 · 刷新已暂停"
         elif not self.settings["auto_refresh"]:
             state_text = "已暂停"
         else:
             state_text = "自动刷新"
-        p.text("small", 10.5, x + 34.0, live_y + 11.0, state_text, p.text_secondary)
+        p.text("small", 10.5, x + 34.0, live_y + 11.0, state_text, pack(*WARN) if is_demo else p.text_secondary)
         if self.snapshot is not None:
             p.text(
                 "tech",
                 8.8,
                 x + 34.0,
                 live_y + 27.0,
-                f"SYNC {format_seconds(float(self.settings['refresh_interval']))}  /  {format_time(self.snapshot.get('loaded_at'))}",
+                "ORIGINAL DEMO / FICTIONAL" if is_demo else f"SYNC {format_seconds(float(self.settings['refresh_interval']))}  /  {format_time(self.snapshot.get('loaded_at'))}",
                 p.text_muted,
                 0.85,
             )
-        p.text("tech", 8.4, x + 18.0, y + h - 24.0, "FROSTLINE 1.0   //   LOCAL DATA", p.text_muted, 0.55)
+        p.text("tech", 8.4, x + 18.0, y + h - 24.0, "FROSTLINE 1.0   //   ORIGINAL DEMO" if is_demo else "FROSTLINE 1.0   //   LOCAL DATA", p.text_muted, 0.55)
 
     def _draw_page_header(self, p: Painter) -> None:
         page = PAGE_BY_ID[self.page]
         overview = self.snapshot.get("overview", {}) if self.snapshot else {}
         counts = overview.get("overview", {})
         subtitle = page["subtitle"]
-        if page["id"] == "chapters" and counts:
+        is_demo = self._is_demo_snapshot()
+        if is_demo:
+            if page["id"] == "overview":
+                subtitle = "演示模式 · 以下名称、时间、星级与通关进度均为原创虚构内容，不是你的游戏记录"
+            elif page["id"] == "chapters":
+                subtitle = f"原创演示 · {counts.get('total_chapters', 0)} 个虚构篇章 / {counts.get('total_entries', 0)} 个关卡条目，仅用于体验界面"
+            elif page["id"] == "data":
+                subtitle = "当前使用内置原创演示进度 · 可在下方接入自己的真实本地数据"
+            elif page["id"] == "command":
+                subtitle = "原创演示不连接游戏；「指挥」仍需另行配置 DSH 与 Maa-Agent"
+        elif page["id"] == "chapters" and counts:
             subtitle = f"自动识别主线 {counts.get('mainline_chapters', 0)} 章 · 活动 {counts.get('activity_chapters', 0)} 篇章 · {counts.get('total_entries', 0)} 个关卡条目"
         elif page["id"] == "overview" and counts:
             subtitle = f"自动识别 {counts.get('total_chapters', 0)} 个篇章 / {counts.get('total_entries', 0)} 个关卡条目 · MAA 运行记录 + 已验证补录"
         p.text("bold", 26.0, 252.0, 78.0, page["title"], p.text_white)
+        if is_demo and page["id"] not in ("command", "theme"):
+            badge = "原创演示 · 非真实进度"
+            badge_w = max(92.0, p.measure("small", 10.4, badge)[0] + 22.0)
+            badge_x = 252.0 + p.measure("bold", 26.0, page["title"])[0] + 18.0
+            p.draw.add_rect_filled(ImVec2(badge_x, 84.0), ImVec2(badge_x + badge_w, 108.0), pack(*WARN, 0.14), 9.0)
+            p.draw.add_rect(ImVec2(badge_x, 84.0), ImVec2(badge_x + badge_w, 108.0), pack(*WARN, 0.45), 9.0, 1.0, 0)
+            p.text("small", 10.4, badge_x + 11.0, 88.0, badge, pack(*WARN), 0.98)
         p.text("small", 11.5, 252.0, 113.0, subtitle, p.text_secondary, 0.95)
         p.line(252.0, 142.0, 1260.0, 142.0, pack(170, 210, 245, 0.13), 1.0)
         p.draw.add_rect_filled(ImVec2(236.0, 84.0), ImVec2(239.0, 102.0), p.accent_a(0.85), 1.5)
@@ -1242,6 +1263,9 @@ class FrostlineApp:
         if self.worker_error:
             state_color = pack(*ERROR)
             state_label = "DATA ERROR"
+        elif is_demo:
+            state_color = pack(*WARN)
+            state_label = "ORIGINAL DEMO · FICTIONAL"
         elif not self.settings["auto_refresh"]:
             state_color = pack(*WARN)
             state_label = "PAUSED"
@@ -2142,7 +2166,7 @@ class FrostlineApp:
             11.2,
             x + 18.0,
             y + 68.0,
-            f"节点 {chapter.get('node_count', 0)} / 条目 {chapter.get('entry_count', 0)}  ·  自动识别",
+            f"节点 {chapter.get('node_count', 0)} / 条目 {chapter.get('entry_count', 0)}  ·  " + ("内置原创演示" if self._is_demo_snapshot() else "自动识别"),
             p.text_secondary,
             0.9,
         )
@@ -2376,7 +2400,11 @@ class FrostlineApp:
         p.clip_push(x, y, w, h)
         try:
             if not chapter_has_records:
-                note = "此篇章还没有 MAA 战斗记录。已通关的剧情/教学模式可在手动补录文件中维护。"
+                note = (
+                    "演示篇章：这里刻意展示尚未开始的虚构关卡，未记录任何通关。"
+                    if self._is_demo_snapshot()
+                    else "此篇章还没有 MAA 战斗记录。已通关的剧情/教学模式可在手动补录文件中维护。"
+                )
                 p.text("small", 10.2, x, y + 4.0 - scroll, note, p.text_muted, 0.9)
             for item in items:
                 iy = y + top_offset + item["y"] - scroll
@@ -2591,7 +2619,7 @@ class FrostlineApp:
         def chapter_items() -> list[dict[str, Any]]:
             result: list[dict[str, Any]] = []
             result.append({"type": "group", "label": "活动篇章", "count": f"{len(events)} / {overview_meta.get('activity_chapters', 0)}"})
-            result.append({"type": "note", "text": "只列出当前活动和有运行记录的活动"})
+            result.append({"type": "note", "text": "以下为原创虚构演示篇章，不是游戏数据" if self._is_demo_snapshot() else "只列出当前活动和有运行记录的活动"})
             for summary in events:
                 result.append({"type": "chapter", "summary": summary})
             result.append({"type": "group", "label": "主线篇章", "count": str(len(mainline))})
@@ -3178,8 +3206,8 @@ class FrostlineApp:
             self.worker_error = None
             self.fade_start = None
             self.start_time = self.now
-            self.setup_status = "配置已保存，正在重新读取本地进度…"
-            self.setup_status_kind = "ok"
+            self.setup_status = "配置已保存；正在后台验证并读取真实进度，有效时会自动替换演示，无需重启。"
+            self.setup_status_kind = "info"
             self.worker = DataWorker(ROOT, interval=float(self.settings["refresh_interval"]))
             self.worker.set_auto_refresh(bool(self.settings["auto_refresh"]))
             self.worker.start()
@@ -3201,17 +3229,31 @@ class FrostlineApp:
         p.text("small", 10.2, x + (w - label_w) * 0.5, y + (h - 17.0) * 0.5, label, p.text_white if enabled else p.text_muted, 0.96)
         return clicked
 
+    def _is_demo_snapshot(self) -> bool:
+        return bool(self.snapshot is not None and self.snapshot.get("source_mode") == "demo")
+
     def _draw_data_unavailable(self, p: Painter) -> None:
-        """First-run/configuration guidance when no progress snapshot exists yet."""
+        """First-run guidance; in demo mode this is also the optional real-data setup page."""
+        demo = self._is_demo_snapshot()
         x, y, w, h = 252.0, 148.0, 1008.0, 612.0
         p.panel(x, y, w, h, 18.0, alpha=min(0.62, self.glass * 0.95))
         p.draw.add_rect_filled(ImVec2(x + 28.0, y + 32.0), ImVec2(x + 33.0, y + 58.0), p.accent_a(0.9), 2.0)
-        p.text("bold", 21.0, x + 48.0, y + 28.0, "界面已启动，等待本地进度数据", p.text_white)
-        p.text("small", 11.0, x + 48.0, y + 68.0, "原创夜航主题和界面可用；目前没有读到关卡表。配好本地数据后会自动显示进度，无需联网。", p.text_secondary, 0.95)
+        heading = "原创演示已就绪 · 可随时接入真实数据" if demo else "界面已启动，等待本地进度数据"
+        p.text("bold", 21.0, x + 48.0, y + 28.0, heading, p.text_white)
+        description = (
+            "当前全部篇章、名称、时间、星级与通关数均为原创虚构示例，不是你的游戏记录。安装即用的演示不需要联网或游戏数据；检测到真实本地数据后会自动切换。"
+            if demo
+            else "原创夜航主题和界面可用；目前没有读到关卡表。配好本地数据后会自动显示进度，无需联网。"
+        )
+        p.text("small", 11.0, x + 48.0, y + 68.0, description, p.text_secondary, 0.95)
         p.line(x + 32.0, y + 104.0, x + w - 32.0, y + 104.0, pack(170, 210, 245, 0.14), 1.0)
 
-        reason = self.worker_error or "正在读取本地数据…"
-        p.text("tech", 9.4, x + 36.0, y + 128.0, "DIAGNOSTIC", pack(*WARN), 0.9)
+        if demo:
+            reason = self.snapshot.get("real_problem") or "未自动发现真实关卡表和运行目录；继续显示演示，并在每次刷新时重试。"
+        else:
+            reason = self.worker_error or "正在读取本地数据…"
+        label = "WHY THE ORIGINAL DEMO IS SHOWN" if demo else "DIAGNOSTIC"
+        p.text("tech", 9.4, x + 36.0, y + 128.0, label, pack(*WARN), 0.9)
         p.wrapped_text("regular", 10.8, x + 36.0, y + 148.0, reason, p.text_primary, 0.95, wrap_width=w - 76.0)
 
         p.text("tech", 9.4, x + 36.0, y + 222.0, "IN-APP LOCAL DATA SETUP · USER-SUPPLIED, READ ONLY", p.accent_color, 0.95)
@@ -3255,6 +3297,9 @@ class FrostlineApp:
 
     # ------------------------------------------------------------------ data page
     def _draw_data_page(self, p: Painter) -> None:
+        if self._is_demo_snapshot():
+            self._draw_data_unavailable(p)
+            return
         sources = self.snapshot.get("chapter", {}).get("sources", {})
         overview = self.snapshot.get("overview", {})
         meta = overview.get("overview", {})
@@ -3693,11 +3738,27 @@ def self_test() -> dict[str, Any]:
         except Exception as error:  # A clean first run has no user-supplied game data yet.
             data = {"available": False, "reason": str(error)}
         result["data"] = data
+        demo = build_demo_snapshot(now=time.time())
+        demo_chapter = demo["chapter"]["chapter"]
+        demo_current = demo_chapter.get("current") or {}
+        result["demo"] = {
+            "available": demo.get("source_mode") == "demo",
+            "notice": DEMO_NOTICE,
+            "title": demo_chapter.get("title"),
+            "cleared": demo_chapter.get("cleared_entries"),
+            "total": demo_chapter.get("entry_count"),
+            "current_code": demo_current.get("code"),
+            "chapters": demo["overview"]["overview"]["total_chapters"],
+            "requires_network": False,
+            "is_real_progress": False,
+        }
         result["ok"] = bool(
             result["theme_assets_present"]
             and result["icon_present"]
             and result["original_default_first"]
             and result["confirm_job_delete_default"] is True
+            and result["demo"]["available"]
+            and "虚构" in result["demo"]["notice"]
         )
     except Exception as error:
         result["error"] = f"{type(error).__name__}: {error}"

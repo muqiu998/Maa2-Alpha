@@ -1,6 +1,6 @@
 # Maa2 Alpha
 
-Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制的社区开源实验项目。本仓库是 **v0.1.0-alpha 未签名预发布**的源码总仓库，包含三个相对独立的组件：
+Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制的社区开源实验项目。本仓库是 **v0.1.0-alpha.1 未签名预发布**的源码总仓库，包含三个相对独立的组件：
 
 | 目录 | 组件 | 作用 |
 | --- | --- | --- |
@@ -11,6 +11,7 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 ## Alpha 状态与重要说明
 
 - **这是未签名的开发者预览。** Windows 可能提示“未知发布者”；项目尚未声称达到稳定版或完整公开发布标准。
+- **Frostline 安装打开即用。** 没有发现真实本地数据时，它会直接展示明确标注的原创虚构演示进度；发现本机已有的真实 MAA/关卡表数据时会自动切换，无需手写配置。演示不是你的游戏记录，也不会写入游戏或运行数据。
 - **仅 Frostline 有安装器。** DSH 插件与 Maa-Agent 当前需要开发者按各自 README 配置；安装器不自动安装 DSH、Maa-Agent、MAA 资源、模拟器或游戏数据。
 - **不附带官方游戏美术、关卡表或第三方 Wiki 标题表。** 原版/再分发的边界见各组件 `THIRD_PARTY_NOTICES.md`；主题、图标与封面为项目原创或用户自行提供的本地素材。
 - **不启动游戏就不会操作游戏。** Frostline 的进度查看只读本地文件；游戏操作能力只存在于单独配置的 Agent 工作流，并应始终受用户监督。
@@ -20,11 +21,11 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 
 预发布资产由本仓库的 **Releases** 页面提供：
 
-1. 下载 `Maa2Frostline-Setup-0.1.0-alpha.exe`。它是自包含的 Windows 安装器，内嵌本地 Python 运行时、`imgui-bundle`、Frostline 源码与许可证。
+1. 下载 `Maa2Frostline-Setup-0.1.0-alpha.1.exe`。它是自包含的 Windows 安装器，内嵌本地 Python 运行时、`imgui-bundle`、Frostline 源码、内置原创演示数据模块与许可证。
 2. 可选：下载同页的 `SHA256SUMS.txt` 并核对安装器 SHA-256。
 3. 在资源管理器中双击安装器。未签名提示是否继续由你决定；请只运行你信任来源的文件。
 4. 正常情况可选择安装目录并完成安装。若当前未签名程序被系统拒绝写入默认用户目录，安装器会探测可写性，自动改用安装器旁的 `Maa2FrostlineInstalled` 并启用 **Portable install**（不创建开始菜单或 HKCU 卸载项）。
-5. 安装结束可立即启动。首次没有数据时会显示原创夜航界面和配置指引。
+5. 安装结束即可打开使用。首次没有真实数据时直接进入原创夜航界面和完整虚构演示；顶部徽标、侧栏和底部均会标明“原创演示 · 非真实进度” / `ORIGINAL DEMO / FICTIONAL`。
 
 关于已知限制：
 
@@ -40,7 +41,9 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 - MAA 运行目录（其下通常包含 `runs/`，里面是 MAA/Maa-Agent 的运行结果）；
 - 可选的手动补录 JSON（剧情、教学、CLI 未进入运行目录的已验证记录）。
 
-无数据首启页提供「选择关卡表…」「选择运行目录…」「手动补录（可选）…」和「保存并重新读取」。保存会校验路径并原子写入 Frostline 安装目录的 `config.json`，随后重启只读数据线程。也可手工配置 `config.json` 或 `MAA2_HOME`、`ARK_STAGE_TABLE`、`ARK_RUNTIME_DIR`、`ARK_MANUAL_STATE`，详见 [`frostline/README.md`](frostline/README.md)。
+**自动发现真实数据：** 后台只读线程按刷新间隔查找已有数据。优先级为显式 `MAA2_HOME` / `ARK_*` 覆盖、安装目录的 `config.json`、完整的本地工作区布局（从程序目录向上最多五层，必须同时存在 `data/stage_table.json` 与 `maa-agent/.runtime`）、用户数据目录 `%LOCALAPPDATA%\Maa2`。有效真实数据一旦可用，会自动替换演示，不需要重启。读取失败则继续显示演示并保留诊断原因。
+
+**可选的手动接入：** 演示模式的「数据」页提供「选择关卡表…」「选择运行目录…」「手动补录（可选）…」和「保存并重新读取」。保存会校验路径并原子写入 Frostline 安装目录的 `config.json`，随后重启只读数据线程。也可手工配置 `config.json` 或 `MAA2_HOME`、`ARK_STAGE_TABLE`、`ARK_RUNTIME_DIR`、`ARK_MANUAL_STATE`，详见 [`frostline/README.md`](frostline/README.md)。公开演示完全由原创代码在内存中生成，不含官方关卡表、官方名称、星级或任何玩家真实进度。
 
 **不要提交或公开**自己的 `runtime/`、`runs/`、截图、`settings.json`、`config.json`、桥描述符、令牌、日志或任何私人数据。
 
@@ -74,4 +77,4 @@ Frostline 安装器源码与离线构建说明见 [`frostline/packaging/windows/
 - 漏洞或隐私问题请优先通过仓库的 GitHub Security Advisories 私下报告，不要在公开 Issue 中附带真实凭据、运行记录或截图。
 - 本项目是非官方社区工具，与 Hypergryph、Yostar、MaaFramework、DeepSeek、Wiki 或其他相关方没有隶属或背书关系。
 
-更多信息见 [`SECURITY.md`](SECURITY.md)、[`SOURCE_PROVENANCE.md`](SOURCE_PROVENANCE.md) 与 [`docs/releases/v0.1.0-alpha.md`](docs/releases/v0.1.0-alpha.md)。
+更多信息见 [`SECURITY.md`](SECURITY.md)、[`SOURCE_PROVENANCE.md`](SOURCE_PROVENANCE.md) 与 [`docs/releases/v0.1.0-alpha.1.md`](docs/releases/v0.1.0-alpha.1.md)。较早的 [`v0.1.0-alpha`](docs/releases/v0.1.0-alpha.md) 仍保留作历史记录。

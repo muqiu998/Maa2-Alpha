@@ -1,6 +1,6 @@
 # Frostline Windows offline installer builder
 
-This directory builds `Maa2Frostline-Setup-0.1.0-alpha.exe`, a self-contained **Frostline desktop viewer** installer. It is an unsigned technical-preview build, not yet an approved public release.
+This directory builds `Maa2Frostline-Setup-0.1.0-alpha.1.exe`, a self-contained **Frostline desktop viewer** installer. It is an unsigned technical-preview build, not yet an approved public release.
 
 ## Scope
 
@@ -8,7 +8,7 @@ This directory builds `Maa2Frostline-Setup-0.1.0-alpha.exe`, a self-contained **
 - Embeds a trimmed local CPython 3.12.3 runtime plus the already-installed `imgui-bundle 1.93.101` wheel. Only runtime binaries loaded by the app/self-test are allowlisted (OpenSSL/libffi plus required CPython extensions); unused Tcl/Tk, SQLite, test and optional extensions are excluded. PyInstaller, Inno Setup, NSIS and online package indexes are not used.
 - Payload `LICENSES/` includes CPython's LICENSE, imgui-bundle notices and OpenSSL/XZ third-party texts (`packaging/windows/licenses/`). This is a candidate notice set requiring final legal/SBOM sign-off, not a signed clearance.
 - Ships only explicitly allowlisted original Frostline assets and project code/licences. It never copies `settings.json`, `config.json`, `themes.local*`, logs, chat bridge descriptors, official/local theme artwork, game stage tables or run/debug data.
-- Does not install the DSH plugin, Maa-Agent, MAA resources, an emulator, or game data. The DSH plugin and MAA integration remain separate components. A first run without user data opens with the original Nightfall theme and reports that the stage table is not configured; users must supply their own permitted `stage_table.json` through `config.json` or `MAA2_HOME`/`ARK_*` paths.
+- Does not install the DSH plugin, Maa-Agent, MAA resources, an emulator, or game data. The DSH plugin and MAA integration remain separate components. A first run without user data opens with the original Nightfall theme and a full, clearly labeled fictional demo; real progress appears automatically when a valid local workspace/per-user dataset is present, or optionally through the in-app picker or manual `config.json`/`MAA2_HOME` paths.
 - No code signing certificate is available in this repository. Windows may show an unknown-publisher warning. Do not describe these internal artifacts as signed production releases.
 
 ## Build
@@ -23,8 +23,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\buil
 
 Artifacts:
 
-- `Maa2Frostline-Setup-0.1.0-alpha.exe` — WinForms setup with embedded payload, Start Menu shortcut and per-user uninstall registration; when copied as `Uninstall.exe` it removes its own install directory and shortcuts.
-- `Maa2Frostline-payload-0.1.0-alpha.zip` — deterministic staging archive.
+- `Maa2Frostline-Setup-0.1.0-alpha.1.exe` — WinForms setup with embedded payload, Start Menu shortcut and per-user uninstall registration; when copied as `Uninstall.exe` it removes its own install directory and shortcuts.
+- `Maa2Frostline-payload-0.1.0-alpha.1.zip` — deterministic staging archive.
 - `frostline-installer-build-report.json` — sizes, exact component versions and SHA-256 values for this build.
 
 Build outputs are not bit-for-bit reproducible across compilers/timestamps; the report records the exact tested hashes.
@@ -33,7 +33,8 @@ Build outputs are not bit-for-bit reproducible across compilers/timestamps; the 
 
 - Normal double-click opens the installer UI (choose folder, optional desktop shortcut, optional launch, per-user uninstall entry).
 - At startup the wizard probes whether the normal per-user `%LOCALAPPDATA%\Programs` parent accepts directory creation. On a locked-down machine where an unsigned app is denied that path, it automatically selects `<folder containing setup>\Maa2FrostlineInstalled`, pre-checks **Portable install: skip Start Menu shortcut and uninstall registration**, disables the desktop-shortcut option, and explains the fallback. You can still edit the folder or override detection. On a normal trusted/signed installation the standard per-user default remains. The same `Frostline.exe` then runs without system registration; removal is simply closing the app and deleting that folder. Installer failures before registration roll back freshly created target folders; failures are logged beside the setup EXE as `Maa2Frostline-installer.log`.
-- On first run without game data, Frostline now fades from the splash into its original Nightfall UI instead of retrying forever. The guidance offers in-app native pickers for user-supplied `stage_table.json`, the MAA runtime folder and optional manual-state JSON; **Save and reload** validates paths, atomically merges `config.json` and restarts its read-only worker without restarting the app. Manual JSON/`MAA2_HOME` setup remains documented. Privacy-safe public screenshots should still be captured on a clean profile.
+- On first run without game data (0.1.0-alpha.1+), Frostline fades from the splash directly into a complete **original fictional demo**: five original chapters, mixed cleared/failed/unknown/pending cards and 15/17 cleared in the sample expedition. `demo_data.py` generates it in memory with no network, game files or writes to real records. A visible header badge, sidebar status and footer say `原创演示 · 非真实进度` / `ORIGINAL DEMO / FICTIONAL`; it is never presented as the player's real progress.
+- The read-only worker keeps looking for real data on every refresh. A valid real stage table/runtime automatically replaces the demo without restart. Nested portable copies inside a complete local workspace are discovered within five ancestor levels; only explicit `data/stage_table.json` plus `maa-agent/.runtime` layouts qualify. Optional in-app native pickers for user-supplied stage table/runtime/manual JSON remain on the Data page in demo mode; **Save and reload** validates paths, atomically merges `config.json` and restarts the worker. Public packages never include official game data.
 - Silent isolated install for testing without shortcuts, registry changes or switching on the bridge:
 
 ```powershell
@@ -46,7 +47,7 @@ Maa2Frostline-Setup-0.1.0-alpha.exe --silent --install-dir=<fresh test directory
 <installed>\python.exe <installed>\main.py --self-test
 ```
 
-With `ARK_STAGE_TABLE`, `ARK_RUNTIME_DIR` and `ARK_MANUAL_STATE` pointing at local data, the self-test reads progress only. Without them it must still report `ok: true` with `data.available: false`, original Nightfall theme, default confirmation enabled, and must not create `settings.json`.
+With `ARK_STAGE_TABLE`, `ARK_RUNTIME_DIR` and `ARK_MANUAL_STATE` pointing at local data, the self-test reads progress only. Without real data it must still report `ok: true` with `data.available: false`, `demo.available: true` (explicitly fictional and offline), original Nightfall theme, default confirmation enabled, and must not create `settings.json`.
 - Uninstall: run installed `Uninstall.exe`, or `Uninstall.exe --silent`. It removes its own folder and the Start Menu/desktop shortcuts and per-user registry key. Settings/data outside that folder are untouched.
 
 ## Release status

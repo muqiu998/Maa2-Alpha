@@ -25,14 +25,21 @@ def default_data_paths(project_dir: Path | None = None) -> dict[str, str]:
             "chapter_titles_file": str(root / "chapter-titles.json"),
         }
     project = Path(project_dir).resolve() if project_dir else Path(__file__).resolve().parent
+    # Installed portable copies can sit several levels below a local checkout.
+    # Only a complete, explicit workspace layout is auto-detected; never scan
+    # arbitrary files or unrelated ancestor folders.
     workspace = project.parent
-    if (workspace / "data" / "stage_table.json").is_file() and (workspace / "maa-agent" / ".runtime").is_dir():
-        return {
-            "stage_table_path": os.environ.get("ARK_STAGE_TABLE") or str(workspace / "data" / "stage_table.json"),
-            "runtime_dir": os.environ.get("ARK_RUNTIME_DIR") or str(workspace / "maa-agent" / ".runtime"),
-            "manual_state_path": os.environ.get("ARK_MANUAL_STATE") or str(workspace / "ark-progress-state.json"),
-            "chapter_titles_file": str(workspace / "arknights-progress" / "data" / "chapter-titles.json"),
-        }
+    for _ in range(5):
+        if workspace == workspace.parent:
+            break
+        if (workspace / "data" / "stage_table.json").is_file() and (workspace / "maa-agent" / ".runtime").is_dir():
+            return {
+                "stage_table_path": os.environ.get("ARK_STAGE_TABLE") or str(workspace / "data" / "stage_table.json"),
+                "runtime_dir": os.environ.get("ARK_RUNTIME_DIR") or str(workspace / "maa-agent" / ".runtime"),
+                "manual_state_path": os.environ.get("ARK_MANUAL_STATE") or str(workspace / "ark-progress-state.json"),
+                "chapter_titles_file": str(workspace / "arknights-progress" / "data" / "chapter-titles.json"),
+            }
+        workspace = workspace.parent
     local = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
     root = Path(local) / "Maa2" if local else Path.home() / ".maa2"
     return {

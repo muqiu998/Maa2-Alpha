@@ -59,6 +59,36 @@ class ProgressConfigTests(unittest.TestCase):
             self.assertEqual(Path(paths["manual_state_path"]), workspace / "ark-progress-state.json")
             self.assertNotIn(str(workspace), json.dumps(paths))
 
+    def test_nested_portable_copy_discovers_complete_workspace_layout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp).resolve()
+            (workspace / "data").mkdir()
+            (workspace / "data" / "stage_table.json").write_text("{}", encoding="utf-8")
+            (workspace / "maa-agent" / ".runtime" / "runs").mkdir(parents=True)
+            project = workspace / "release" / "out" / "Maa2FrostlineInstalled"
+            project.mkdir(parents=True)
+            with patch.dict(os.environ, {}, clear=False):
+                for name in ("MAA2_HOME", "ARK_STAGE_TABLE", "ARK_RUNTIME_DIR", "ARK_MANUAL_STATE"):
+                    os.environ.pop(name, None)
+                paths = progress.default_data_paths(project)
+            self.assertEqual(Path(paths["stage_table_path"]), workspace / "data" / "stage_table.json")
+            self.assertEqual(Path(paths["runtime_dir"]), workspace / "maa-agent" / ".runtime")
+
+    def test_nested_copy_without_complete_workspace_does_not_claim_local_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp).resolve()
+            (workspace / "data").mkdir()
+            (workspace / "data" / "stage_table.json").write_text("{}", encoding="utf-8")
+            project = workspace / "release" / "out" / "Maa2FrostlineInstalled"
+            project.mkdir(parents=True)
+            fallback = workspace / "empty-user-profile"
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(fallback)}, clear=False):
+                for name in ("MAA2_HOME", "ARK_STAGE_TABLE", "ARK_RUNTIME_DIR", "ARK_MANUAL_STATE"):
+                    os.environ.pop(name, None)
+                paths = progress.default_data_paths(project)
+            self.assertEqual(Path(paths["stage_table_path"]), fallback / "Maa2" / "stage_table.json")
+            self.assertNotIn(str(workspace / "data"), json.dumps(paths))
+
     def test_packaged_install_falls_back_to_per_user_data_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

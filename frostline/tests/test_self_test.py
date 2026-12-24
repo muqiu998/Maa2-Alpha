@@ -26,6 +26,12 @@ class PackagedSelfTest(unittest.TestCase):
         self.assertTrue(report["theme_assets_present"])
         self.assertTrue(report["icon_present"])
         self.assertTrue(report["confirm_job_delete_default"])
+        self.assertTrue(report["demo"]["available"])
+        self.assertFalse(report["demo"]["requires_network"])
+        self.assertFalse(report["demo"]["is_real_progress"])
+        self.assertIn("虚构", report["demo"]["notice"])
+        self.assertEqual(report["demo"]["current_code"], "AUR-EX-04")
+        self.assertEqual((report["demo"]["cleared"], report["demo"]["total"]), (15, 17))
         self.assertEqual(before, after)
         self.assertEqual(report["settings_existed_before_test"], settings.exists())
 
