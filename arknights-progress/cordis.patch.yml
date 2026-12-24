@@ -1,0 +1,9 @@
+# Arknights stage-progress panel. Data/tool paths are discovered from a
+# source checkout, MAA2_HOME or per-user data directories, or supplied by the
+# installer/user configuration. Do not commit workstation-specific paths or
+# third-party scraped title tables here.
+- insert:
+    - id: arknights-progress
+      name: '@local/arknights-progress'
+      config:
+        fallbackChapter: act47side

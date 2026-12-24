@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Arknights stage progress",
+    "description": "Automatically discovers Arknights chapters and stage counts, shows the current and cleared stages, opens the standalone Frostline desktop board, and bridges its game-control chat to a dedicated DSH session.",
+    "detail": "docs/DETAIL.md"
+  }
+}

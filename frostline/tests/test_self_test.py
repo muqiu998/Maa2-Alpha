@@ -1,0 +1,34 @@
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import main  # noqa: E402
+
+
+class FirstRunStateTests(unittest.TestCase):
+    def test_initial_loading_only_before_first_result_or_error(self):
+        self.assertTrue(main.is_initial_loading(None, None))
+        self.assertFalse(main.is_initial_loading(None, "stage_table_not_configured: missing"))
+        self.assertFalse(main.is_initial_loading({"overview": {}}, None))
+        self.assertFalse(main.is_initial_loading({"overview": {}}, "temporary error"))
+
+
+class PackagedSelfTest(unittest.TestCase):
+    def test_self_test_checks_original_assets_without_writing_settings(self):
+        settings = main.SETTINGS_PATH
+        before = settings.stat().st_mtime_ns if settings.exists() else None
+        report = main.self_test()
+        after = settings.stat().st_mtime_ns if settings.exists() else None
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["version"], main.VERSION)
+        self.assertEqual(report["themes"][0], "nightfall")
+        self.assertTrue(report["theme_assets_present"])
+        self.assertTrue(report["icon_present"])
+        self.assertTrue(report["confirm_job_delete_default"])
+        self.assertEqual(before, after)
+        self.assertEqual(report["settings_existed_before_test"], settings.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

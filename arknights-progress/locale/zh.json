@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "明日方舟关卡进度",
+    "description": "自动识别明日方舟的篇章与关卡数量，显示当前关卡和通关状态，打开独立 Frostline 桌面版，并为它的游戏控制聊天页提供专用 DSH 会话桥。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,29 @@
+name: Plugin tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  node-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        node: ['22', '24']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # The plugin has no npm runtime dependencies; tests exercise Node built-ins,
+      # local bridge behavior and portable progress configuration only.
+      - run: node --check index.js
+      - run: node --check chat.js
+      - run: node --check progress.js
+      - run: node --check client.js
+      - run: node --test tests/chat-bridge.test.mjs tests/progress-config.test.mjs

@@ -1,0 +1,41 @@
+{
+  "name": "@local/arknights-progress",
+  "version": "1.3.0",
+  "private": true,
+  "description": "Automatically discovers Arknights chapters and stage counts, shows current and cleared stages from local run records, opens the standalone Frostline desktop board, and connects its game-control chat to a dedicated DSH session.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/chat-bridge.test.mjs tests/progress-config.test.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "index.js",
+    "chat.js",
+    "progress.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

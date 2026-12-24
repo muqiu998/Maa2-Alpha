@@ -1,0 +1,23 @@
+# Local runtime, user preferences and logs (never part of a release archive)
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+frostline-launch.log
+ds-chat-bridge.json
+settings.json
+config.json
+themes.local.json
+.runtime/
+backup-*/
+
+# Visual assets whose redistribution has not been cleared. They stay on the
+# maintainer's machine as local overrides only; original brand icons and the
+# original Nightfall theme are tracked for public candidates.
+assets/backgrounds/frostline.jpg
+assets/backgrounds/pramanix_e2.jpg
+assets/backgrounds/pramanix_sunbreak.jpg
+assets/theme_frostline.png
+assets/theme_pramanix_e2.png
+assets/theme_pramanix_sunbreak.png
+docs/preview-*.png

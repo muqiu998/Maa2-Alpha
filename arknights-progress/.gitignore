@@ -1,0 +1,9 @@
+node_modules/
+*.log
+.env*
+*.local.*
+__pycache__/
+*.py[cod]
+.tmp/
+# User-supplied optional activity title mapping (not bundled third-party data)
+data/chapter-titles.json

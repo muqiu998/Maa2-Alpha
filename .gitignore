@@ -1,0 +1,19 @@
+# Local/private runtime state — never commit
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+settings.json
+config.json
+themes.local.json
+ds-chat-bridge.json
+.maa2-write-probe-*
+compact_log.txt
+
+# Build/release outputs are produced locally or attached to GitHub Releases
+dist/
+release/
+build/
+*.egg-info/
+*.bundle
+*.zip
