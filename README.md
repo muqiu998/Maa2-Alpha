@@ -49,8 +49,10 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 开发环境以 Windows、Python 3.12、Node.js 22/24 为主要参考。Frostline 的依赖见 `frostline/requirements.txt`；插件只使用 Node 内置模块。
 
 ```powershell
-# Maa-Agent 离线测试（标准库/mock，不连接设备）
-python -m unittest discover -s maa-agent/tests
+# Maa-Agent 离线测试（标准库/mock，不连接设备；从组件目录运行）
+Push-Location maa-agent
+python -m unittest discover -s tests
+Pop-Location
 
 # 插件测试（Node 内置测试运行器）
 node --test arknights-progress/tests/chat-bridge.test.mjs arknights-progress/tests/progress-config.test.mjs

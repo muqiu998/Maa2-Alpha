@@ -23,7 +23,8 @@ jobs:
       - name: Install Frostline runtime dependency
         run: python -m pip install -r frostline/requirements.txt
       - name: Maa-Agent standard-library unit tests
-        run: python -m unittest discover -s maa-agent/tests
+        working-directory: maa-agent
+        run: python -m unittest discover -s tests
       - name: Plugin Node tests
         run: node --test arknights-progress/tests/chat-bridge.test.mjs arknights-progress/tests/progress-config.test.mjs
       - name: Frostline offline tests
