@@ -40,11 +40,11 @@ class ProgressConfigTests(unittest.TestCase):
             self.assertEqual(paths["stage_table_path"], os.path.join(temp, "custom-stages.json"))
             self.assertEqual(paths["runtime_dir"], os.path.join(temp, "custom-runtime"))
             self.assertEqual(paths["manual_state_path"], os.path.join(temp, "custom-manual.json"))
-            self.assertEqual(paths["chapter_titles_file"], os.path.join(temp, "chapter-titles.json"))
+            self.assertEqual(paths["chapter_titles_file"], str(Path(temp).resolve() / "chapter-titles.json"))
 
     def test_source_checkout_layout_is_discovered_relative_to_workspace(self):
         with tempfile.TemporaryDirectory() as temp:
-            workspace = Path(temp)
+            workspace = Path(temp).resolve()
             project = workspace / "frostline"
             (workspace / "data").mkdir()
             (workspace / "data" / "stage_table.json").write_text("{}", encoding="utf-8")
