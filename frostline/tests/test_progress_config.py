@@ -82,7 +82,12 @@ class ProgressConfigTests(unittest.TestCase):
             project = workspace / "release" / "out" / "Maa2FrostlineInstalled"
             project.mkdir(parents=True)
             fallback = workspace / "empty-user-profile"
-            with patch.dict(os.environ, {"LOCALAPPDATA": str(fallback)}, clear=False):
+            # The nearest workspace has a stage table but no runtime: it must not
+            # qualify. Bound the lookup to that candidate so a developer checkout
+            # that happens to contain the test temp folder cannot be discovered.
+            nested = workspace / "release" / "out" / "Maa2FrostlineInstalled"
+            self.assertIsNone(progress._find_workspace_root(nested, max_levels=1))
+            with patch.object(progress, "_find_workspace_root", return_value=None), patch.dict(os.environ, {"LOCALAPPDATA": str(fallback)}, clear=False):
                 for name in ("MAA2_HOME", "ARK_STAGE_TABLE", "ARK_RUNTIME_DIR", "ARK_MANUAL_STATE"):
                     os.environ.pop(name, None)
                 paths = progress.default_data_paths(project)
@@ -95,7 +100,7 @@ class ProgressConfigTests(unittest.TestCase):
             project = base / "installed" / "frostline"
             project.mkdir(parents=True)
             local = base / "localappdata"
-            with patch.dict(os.environ, {"LOCALAPPDATA": str(local)}, clear=False):
+            with patch.object(progress, "_find_workspace_root", return_value=None), patch.dict(os.environ, {"LOCALAPPDATA": str(local)}, clear=False):
                 for name in ("MAA2_HOME", "ARK_STAGE_TABLE", "ARK_RUNTIME_DIR", "ARK_MANUAL_STATE"):
                     os.environ.pop(name, None)
                 paths = progress.default_data_paths(project)

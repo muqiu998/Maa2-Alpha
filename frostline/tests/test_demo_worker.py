@@ -37,7 +37,10 @@ class DemoFallbackWorkerTests(unittest.TestCase):
             project = root / "tools" / "Maa2FrostlineInstalled"
             project.mkdir(parents=True)
             env = {"LOCALAPPDATA": str(profile), "APPDATA": str(profile)}
-            with patch.dict(os.environ, env, clear=False):
+            # Simulate a machine without any workspace data. Without this seam the
+            # local verifier's temp folder can sit inside the developer checkout,
+            # where discovering real data would be correct production behavior.
+            with patch("progress._find_workspace_root", return_value=None), patch.dict(os.environ, env, clear=False):
                 for name in ("MAA2_HOME", "ARK_STAGE_TABLE", "ARK_RUNTIME_DIR", "ARK_MANUAL_STATE"):
                     os.environ.pop(name, None)
                 worker = DataWorker(project, interval=0.05)
