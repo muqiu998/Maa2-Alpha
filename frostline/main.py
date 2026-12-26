@@ -34,6 +34,7 @@ from ai_settings import (
     save_ai_config,
 )
 from ai_worker import DirectAIWorker
+from audit_log import AuditLog
 from maa_control import MaaAgentBackend
 from chat_worker import FrostlineChatWorker
 from data_setup import pick_folder, pick_json_file, save_selection
@@ -53,7 +54,7 @@ CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.2.0-preview.4"
+VERSION = "0.2.0-preview.5"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {
@@ -524,7 +525,8 @@ class FrostlineApp:
         self.ai_status = self.ai_config_error or ""
         self.ai_status_kind = "error" if self.ai_config_error else "info"
         self.ai_snapshot: dict[str, Any] = {}
-        self.ai_worker = DirectAIWorker(loaded_ai, self.ai_secret_store, backend=MaaAgentBackend.discover(ROOT))
+        self.ai_audit = AuditLog(ROOT / "ai_audit.jsonl")
+        self.ai_worker = DirectAIWorker(loaded_ai, self.ai_secret_store, backend=MaaAgentBackend.discover(ROOT), audit_log=self.ai_audit)
         self.ai_worker.start()
         self.themes = discover_themes()
         if not self.themes:

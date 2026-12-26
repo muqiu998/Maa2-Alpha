@@ -28,6 +28,7 @@ from ai_settings import (
     validate_ai_config,
 )
 from approvals import ApprovalGate
+from audit_log import AuditLog
 from maa_control import CONTROL_TOOL_NAMES, MaaAgentBackend, MaaControlTools
 from readonly_tools import ReadOnlyToolRegistry, sanitize_progress_snapshot
 
@@ -465,9 +466,10 @@ def _network_error(reason: Any, secret: str) -> str:
 class DirectAIWorker(threading.Thread):
     """Owns the in-app conversation for a user-selected direct AI provider."""
 
-    def __init__(self, config: dict[str, Any] | None = None, store: SecretStore | None = None, *, interval: float = 0.05, backend: MaaAgentBackend | None = None, approval_timeout: float = 180.0):
+    def __init__(self, config: dict[str, Any] | None = None, store: SecretStore | None = None, *, interval: float = 0.05, backend: MaaAgentBackend | None = None, approval_timeout: float = 180.0, audit_log: AuditLog | None = None):
         super().__init__(name="frostline-direct-ai", daemon=True)
         self.backend = backend or MaaAgentBackend(None, None, None)
+        self.audit = audit_log
         self._approval_gate = ApprovalGate(timeout=approval_timeout)
         if store is None:
             from ai_settings import default_secret_store
@@ -637,6 +639,10 @@ class DirectAIWorker(threading.Thread):
             "maa_start_copilot": "启动 Maa-Agent Copilot（需用户批准）",
         }
 
+        def audit(event: str, **fields: Any) -> None:
+            if self.audit is not None:
+                self.audit.record(event, **fields)
+
         def usage_handler(usage: dict[str, Any]) -> None:
             with self._lock:
                 self._usage = dict(usage)
@@ -680,6 +686,8 @@ class DirectAIWorker(threading.Thread):
                     name = str((call.get("function") or {}).get("name") or "")
                     raw_arguments = (call.get("function") or {}).get("arguments") or ""
                     calls_used += 1
+                    approval_label = "not_required"
+                    approval_id = None
                     if calls_used > MAX_TOOL_CALLS_PER_TURN:
                         result = {"ok": False, "error": {"code": "too_many_tool_calls", "message": "本轮工具调用次数已达上限"}}
                     elif name in CONTROL_TOOL_NAMES and name != "maa_start_copilot":
@@ -694,9 +702,13 @@ class DirectAIWorker(threading.Thread):
                             except RuntimeError:
                                 result = {"ok": False, "error": {"code": "approval_busy", "message": "已有待确认操作，不能重复请求"}}
                             else:
+                                approval_id = request.id
+                                audit("approval_requested", tool=name, approval_id=request.id, round=round_index + 1)
                                 with self._lock:
                                     self._activity = "等待用户在应用中明确批准…"
                                 decision, _item = self._approval_gate.wait(self._cancel)
+                                approval_label = decision
+                                audit("approval_resolved", tool=name, approval_id=request.id, decision=decision)
                                 if decision == "cancelled":
                                     raise AIRequestCancelled()
                                 if decision == "approved":
@@ -707,6 +719,8 @@ class DirectAIWorker(threading.Thread):
                                     result = {"ok": False, "error": {"code": code, "message": message}}
                     else:
                         result = registry.execute(name, raw_arguments)
+                    result_error = result.get("error") if isinstance(result.get("error"), dict) else {}
+                    audit("tool_call", tool=name[:64], ok=bool(result.get("ok")), approval=approval_label, approval_id=approval_id, round=round_index + 1, error_code=str(result_error.get("code") or "")[:80] or None, scope="control" if name in CONTROL_TOOL_NAMES else "readonly")
                     with self._lock:
                         self._tool_trace.append({"round": round_index + 1, "name": name, "ok": bool(result.get("ok"))})
                         self._activity = f"只读工具：{tool_labels.get(name, '查询应用数据')}…"
