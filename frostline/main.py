@@ -54,7 +54,7 @@ CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.2.0-preview.9"
+VERSION = "0.2.0-preview.10"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {
@@ -1890,7 +1890,9 @@ class FrostlineApp:
                 self.chat_new_session_requested_at = self.now
                 self._active_chat_worker().new_session()
                 self._hand(True)
-        if running and connected_ui:
+        started_run_id = str(snapshot.get("started_run_id") or "") if direct else ""
+        cancel_tracked_run = bool(started_run_id) and not running
+        if (running or cancel_tracked_run) and connected_ui:
             stop_x, stop_y, stop_w, stop_h = pill_x - 10.0 - 92.0, pill_y, 92.0, 30.0
             stop_color = pack(*ERROR)
             stop_hovered = not stop_recent and self._hovered(stop_x, stop_y, stop_w, stop_h)
@@ -1909,7 +1911,7 @@ class FrostlineApp:
                 1.0,
                 0,
             )
-            stop_label = "停止中…" if stop_recent else "停止"
+            stop_label = "取消任务" if cancel_tracked_run else ("停止中…" if stop_recent else "停止")
             stop_text_w, stop_text_h = p.measure("small", 10.6, stop_label)
             p.text(
                 "small",
@@ -2061,7 +2063,9 @@ class FrostlineApp:
             elif not connected:
                 helper, helper_color = "请先到左侧「AI 设置」保存后端的连接配置。", pack(*WARN)
             elif stream_error:
-                helper, helper_color = str(stream_error), pack(*WARN)
+                helper, helper_color = str(stream_error) + (("\n" + str(snapshot.get("stop_notice"))) if snapshot.get("stop_notice") else ""), pack(*WARN)
+            elif snapshot.get("stop_notice"):
+                helper, helper_color = str(snapshot["stop_notice"]), pack(*WARN)
             elif stop_recent:
                 helper, helper_color = "已请求停止当前 AI 回复…", pack(*WARN)
             elif running:

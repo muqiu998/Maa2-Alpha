@@ -29,7 +29,7 @@ from ai_settings import (
 )
 from approvals import ApprovalGate
 from audit_log import AuditLog
-from maa_control import CONTROL_TOOL_NAMES, MaaAgentBackend, MaaControlTools
+from maa_control import CONTROL_TOOL_NAMES, RUN_ID_RE, MaaAgentBackend, MaaControlTools
 from readonly_tools import ReadOnlyToolRegistry, sanitize_progress_snapshot
 
 MAX_USER_MESSAGE_CHARS = 16000
@@ -512,6 +512,9 @@ class DirectAIWorker(threading.Thread):
         self._tool_trace: list[dict[str, Any]] = []
         self._activity = ""
         self._tool_fallback = ""
+        self._stop_notice = ""
+        self._active_run_id: str | None = None
+        self._cancel_started_run = False
         self._usage: dict[str, Any] | None = None
         self._response: Any = None
         self._test_status = "idle"
@@ -547,15 +550,51 @@ class DirectAIWorker(threading.Thread):
         return self._approval_gate.resolve(request_id, approved)
 
     def stop_agent(self) -> None:
-        self._cancel.set()
-        self._approval_gate.cancel()
+        queue_cancel = False
         with self._lock:
+            self._cancel.set()
+            if self._active_run_id:
+                if self._running:
+                    self._cancel_started_run = True
+                else:
+                    self._commands.append({"type": "cancel_started_run"})
+                    queue_cancel = True
             response = self._response
+        self._approval_gate.cancel()
+        if queue_cancel:
+            self._wake.set()
         if response is not None:
             try:
                 response.close()
             except Exception:
                 pass
+
+    def _request_cancel_active(self, reason: str) -> None:
+        with self._lock:
+            run_id = self._active_run_id
+            if not run_id:
+                return
+            self._activity = "正在请求取消已启动的 Maa-Agent 任务…"
+        try:
+            result = self.backend.cancel(run_id)
+            ok = bool(result.get("ok"))
+        except Exception:
+            ok = False
+            result = {}
+        if ok:
+            notice = f"已向 Maa-Agent 请求取消任务 {run_id}；取消不等于撤退或关闭游戏，请核实模拟器画面。任务确认结束前不会允许 AI 再启动另一个任务。"
+        else:
+            detail = ""
+            error = result.get("error") if isinstance(result.get("error"), dict) else {}
+            if error.get("code"):
+                detail = f"（{str(error['code'])[:60]}）"
+            notice = f"取消任务 {run_id} 的请求未确认成功{detail}；任务可能仍在运行，请检查 Maa-Agent 或手动处理。"
+        with self._lock:
+            self._activity = ""
+            self._stop_notice = notice
+        if self.audit is not None:
+            failure = result.get("error") if isinstance(result.get("error"), dict) else {}
+            self.audit.record("independent_stop", tool="maa_cancel_run", ok=ok, approval="safety_auto", scope=reason, error_code=str(failure.get("code") or "")[:80] or None)
 
     def new_session(self) -> None:
         self.stop_agent()
@@ -570,8 +609,13 @@ class DirectAIWorker(threading.Thread):
 
     def stop(self) -> None:
         self._stop_event.set()
+        with self._lock:
+            active = self._active_run_id
+            idle = not self._running
         self.stop_agent()
         self._wake.set()
+        if active and idle:
+            self._request_cancel_active("app_exit")
 
     def _apply_config(self, config: dict[str, Any]) -> None:
         with self._lock:
@@ -640,6 +684,8 @@ class DirectAIWorker(threading.Thread):
             self._usage = None
             self._tool_trace = []
             self._tool_fallback = ""
+            self._stop_notice = ""
+            self._cancel_started_run = False
             self._activity = "正在思考…"
             self._messages.append({"role": "user", "text": text, "pending": False})
             self._messages.append({"role": "assistant", "text": "…", "pending": True})
@@ -666,6 +712,7 @@ class DirectAIWorker(threading.Thread):
             with self._lock:
                 self._usage = dict(usage)
 
+        completed_normally = False
         try:
             client = OpenAICompatibleClient(config, self.store)
             final_answer = ""
@@ -722,33 +769,47 @@ class DirectAIWorker(threading.Thread):
                         result = {"ok": False, "error": {"code": "too_many_tool_calls", "message": "本轮工具调用次数已达上限"}}
                     elif name in CONTROL_TOOL_NAMES and name != "maa_start_copilot":
                         result = control.execute_safe(name, raw_arguments)
+                        if name == "maa_poll_run" and result.get("ok"):
+                            with self._lock:
+                                same_active = bool(self._active_run_id and self._active_run_id == result.get("run_id"))
+                                terminal = str(result.get("executor") or "").lower() in {"completed", "cancelled", "canceled", "failed", "error", "finished", "exited"}
+                                if same_active and terminal:
+                                    self._active_run_id = None
                     elif name == "maa_start_copilot":
-                        plan = control.prepare_start(raw_arguments)
-                        if not plan.get("ok"):
-                            result = plan
+                        with self._lock:
+                            existing_run = self._active_run_id
+                        if existing_run:
+                            result = {"ok": False, "error": {"code": "active_run_pending", "message": f"AI 已启动的任务 {existing_run} 尚未确认结束；请先轮询状态或取消，防止重复消耗资源"}}
                         else:
-                            try:
-                                request = self._approval_gate.request(name, str(plan["title"]), str(plan["summary"]), list(plan.get("details") or ()))
-                            except RuntimeError:
-                                result = {"ok": False, "error": {"code": "approval_busy", "message": "已有待确认操作，不能重复请求"}}
+                            plan = control.prepare_start(raw_arguments)
+                            if not plan.get("ok"):
+                                result = plan
                             else:
-                                approval_id = request.id
-                                audit("approval_requested", tool=name, approval_id=request.id, round=round_index + 1)
-                                with self._lock:
-                                    self._activity = "等待用户在应用中明确批准…"
-                                decision, _item = self._approval_gate.wait(self._cancel)
-                                approval_label = decision
-                                audit("approval_resolved", tool=name, approval_id=request.id, decision=decision)
-                                if decision == "cancelled":
-                                    raise AIRequestCancelled()
-                                if decision == "approved":
-                                    result = control.execute_approved_start(plan["arguments"], approved=True, expected_sha256=plan.get("job_sha256"))
+                                try:
+                                    request = self._approval_gate.request(name, str(plan["title"]), str(plan["summary"]), list(plan.get("details") or ()))
+                                except RuntimeError:
+                                    result = {"ok": False, "error": {"code": "approval_busy", "message": "已有待确认操作，不能重复请求"}}
                                 else:
-                                    code = "approval_expired" if decision == "expired" else "approval_denied"
-                                    message = "用户未在有效期内批准，未执行任何操作" if decision == "expired" else "用户拒绝了该操作，未启动任何任务"
-                                    result = {"ok": False, "error": {"code": code, "message": message}}
+                                    approval_id = request.id
+                                    audit("approval_requested", tool=name, approval_id=request.id, round=round_index + 1)
+                                    with self._lock:
+                                        self._activity = "等待用户在应用中明确批准…"
+                                    decision, _item = self._approval_gate.wait(self._cancel)
+                                    approval_label = decision
+                                    audit("approval_resolved", tool=name, approval_id=request.id, decision=decision)
+                                    if decision == "cancelled":
+                                        raise AIRequestCancelled()
+                                    if decision == "approved":
+                                        result = control.execute_approved_start(plan["arguments"], approved=True, expected_sha256=plan.get("job_sha256"))
+                                    else:
+                                        code = "approval_expired" if decision == "expired" else "approval_denied"
+                                        message = "用户未在有效期内批准，未执行任何操作" if decision == "expired" else "用户拒绝了该操作，未启动任何任务"
+                                        result = {"ok": False, "error": {"code": code, "message": message}}
                     else:
                         result = registry.execute(name, raw_arguments)
+                    if name == "maa_start_copilot" and result.get("ok") and isinstance(result.get("run_id"), str) and RUN_ID_RE.match(result["run_id"]):
+                        with self._lock:
+                            self._active_run_id = result["run_id"]
                     result_error = result.get("error") if isinstance(result.get("error"), dict) else {}
                     audit("tool_call", tool=name[:64], ok=bool(result.get("ok")), approval=approval_label, approval_id=approval_id, round=round_index + 1, error_code=str(result_error.get("code") or "")[:80] or None, scope="control" if name in CONTROL_TOOL_NAMES else "readonly")
                     with self._lock:
@@ -766,6 +827,8 @@ class DirectAIWorker(threading.Thread):
                         target["text"] = final_answer
                     target["pending"] = False
                 self._history.extend(({"role": "user", "content": text}, {"role": "assistant", "content": final_answer}))
+                self._activity = ""
+            completed_normally = True
         except AIRequestCancelled:
             with self._lock:
                 if self._messages and self._messages[-1].get("role") == "assistant":
@@ -786,6 +849,11 @@ class DirectAIWorker(threading.Thread):
                 self._running = False
                 self._activity = ""
                 self._response = None
+                stop_cancel = self._cancel_started_run
+                cancel_run_id = self._active_run_id if self._active_run_id and (stop_cancel or not completed_normally) else None
+                self._cancel_started_run = False
+            if cancel_run_id:
+                self._request_cancel_active("ui_stop" if stop_cancel else "ai_request_failed")
 
     def _fail_request(self, message: str) -> None:
         with self._lock:
@@ -854,6 +922,8 @@ class DirectAIWorker(threading.Thread):
                 "activity": self._activity,
                 "tool_trace": [dict(item) for item in self._tool_trace],
                 "tool_fallback": self._tool_fallback,
+                "stop_notice": self._stop_notice,
+                "started_run_id": self._active_run_id or "",
                 "approval": self._approval_gate.pending(),
                 "maa_backend": self.backend.status(),
                 "capabilities": {"chat": configured, "streaming": configured, "tools": configured, "tool_scope": "read_only_and_approved_control", "game_control": bool(self.backend.available), "approval_required_for_start": True},
@@ -873,6 +943,8 @@ class DirectAIWorker(threading.Thread):
                 if kind == "config":
                     self.stop_agent()
                     self._apply_config(command.get("config") or {})
+                elif kind == "cancel_started_run":
+                    self._request_cancel_active("ui_stop")
                 elif kind == "new_session":
                     self.stop_agent()
                     with self._lock:

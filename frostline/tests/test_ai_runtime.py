@@ -130,7 +130,7 @@ class _MockHandler(BaseHTTPRequestHandler):
                 name, arguments = "get_current_chapter_stages", '{"section":"ex"}'
             elif model == "tool-chapters":
                 name, arguments = "list_chapters", "{}"
-            elif model == "tool-maa-start":
+            elif model in ("tool-maa-start", "tool-maa-start-slow", "tool-maa-start-fail"):
                 name, arguments = "maa_start_copilot", json.dumps({"job_file": "demo-job.json", "expected_stage": "AUR-EX-01", "mode": "normal", "abort_on_leak": True, "max_attempts": 2, "current_formation": True, "timeout": 600})
             elif model == "tool-maa-cancel":
                 name, arguments = "maa_cancel_run", json.dumps({"run_id": "run12345"})
@@ -148,6 +148,19 @@ class _MockHandler(BaseHTTPRequestHandler):
             emit({"tool_calls": [{"index": 0, "id": "call_test_2", "type": "function", "function": {"name": "list_chapters", "arguments": "{}"}}]})
             emit({}, "tool_calls")
             self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
+        if model == "tool-maa-start-slow":
+            emit({"content": "已发起任务，正在整理…"})
+            for _ in range(150):
+                if self.server.stop_slow.is_set():
+                    break
+                time.sleep(0.02)
+                self.wfile.write(b": keep-alive\n\n")
+                self.wfile.flush()
+            return
+        if model == "tool-maa-start-fail":
+            self.wfile.write(b"data: {\"error\":{\"message\":\"simulated provider stream failure\"}}\n\n")
             self.wfile.flush()
             return
         emit({"content": "工具结果已收到，这是最终只读回答。"})
@@ -585,6 +598,89 @@ class AIWorkerTests(unittest.TestCase):
             finally:
                 worker.stop()
                 worker.join(timeout=4.0)
+
+    def _assert_independent_cancel_cases(self, server, mode):
+        with tempfile.TemporaryDirectory() as temp:
+            job = json.dumps({"stage_name": "AUR-EX-01", "actions": [{"type": "SkillDaemon"}]})
+            (Path(temp) / "demo-job.json").write_text(job, encoding="utf-8")
+            calls = []
+            from audit_log import AuditLog
+
+            audit = AuditLog(Path(temp) / "ai_audit.jsonl")
+            backend = self._maa_backend(temp, calls)
+            config, store = self._config(server.base, model=mode)
+            worker = DirectAIWorker(config, store, interval=0.02, backend=backend, approval_timeout=10.0, audit_log=audit)
+            worker.start()
+            try:
+                worker.send("启动后测试独立停止")
+                approval = _wait(lambda: (lambda s: s.get("approval"))(worker.get()[0]))
+                self.assertTrue(worker.resolve_approval(approval["id"], True))
+                if mode == "tool-maa-start-slow":
+                    state = _wait(lambda: (lambda s: s if len(calls) == 1 and s.get("started_run_id") == "run12345" and s["running"] else None)(worker.get()[0]))
+                    worker.stop_agent()
+                    self.assertEqual(state["started_run_id"], "run12345")
+                state = _wait(lambda: (lambda s: s if len(calls) == 2 and not s["running"] and s.get("stop_notice") else None)(worker.get()[0]))
+                self.assertEqual(calls[1][0][:2], ["cancel", "run12345"])
+                self.assertIn("已向 Maa-Agent 请求取消任务 run12345", state["stop_notice"])
+                self.assertIn("不保证", state["stop_notice"].replace("不等于", "不保证"))
+                self.assertEqual(state["started_run_id"], "run12345")
+                event = audit.read()[-1]
+                self.assertEqual(event["event"], "independent_stop")
+                self.assertEqual(event["tool"], "maa_cancel_run")
+                self.assertEqual(event["approval"], "safety_auto")
+                self.assertEqual(event["ok"], True)
+                self.assertEqual(event["scope"], "ui_stop" if mode == "tool-maa-start-slow" else "ai_request_failed")
+                if mode == "tool-maa-start-fail":
+                    self.assertIn("simulated provider stream failure", state["stream_error"])
+                else:
+                    self.assertIn("已停止生成", state["stream_error"])
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_stop_button_cancels_job_started_by_this_ai_while_reply_streaming(self):
+        with _Server() as server:
+            self._assert_independent_cancel_cases(server, "tool-maa-start-slow")
+
+    def test_ai_stream_failure_after_start_automatically_requests_job_cancel(self):
+        with _Server() as server:
+            self._assert_independent_cancel_cases(server, "tool-maa-start-fail")
+
+    def test_idle_cancel_command_cancels_tracked_ai_run_and_blocks_duplicate_start(self):
+        with _Server() as server:
+            with tempfile.TemporaryDirectory() as temp:
+                job = json.dumps({"stage_name": "AUR-EX-01", "actions": [{"type": "SkillDaemon"}]})
+                (Path(temp) / "demo-job.json").write_text(job, encoding="utf-8")
+                calls = []
+                from audit_log import AuditLog
+
+                audit = AuditLog(Path(temp) / "ai_audit.jsonl")
+                backend = self._maa_backend(temp, calls)
+                config, store = self._config(server.base, model="tool-maa-start")
+                worker = DirectAIWorker(config, store, interval=0.02, backend=backend, approval_timeout=10.0, audit_log=audit)
+                worker.start()
+                try:
+                    worker.send("启动任务")
+                    approval = _wait(lambda: (lambda s: s.get("approval"))(worker.get()[0]))
+                    self.assertTrue(worker.resolve_approval(approval["id"], True))
+                    done = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and s.get("started_run_id") else None)(worker.get()[0]))
+                    self.assertEqual(done["started_run_id"], "run12345")
+                    self.assertEqual(len(calls), 1)
+                    # Asking again while the tracked run is not confirmed terminal must not pop another approval or start.
+                    worker.send("再启动一个任务")
+                    second = _wait(lambda: (lambda s: s if len(s["messages"]) == 4 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                    self.assertIsNone(second["approval"])
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(second["tool_trace"][-1], {"round": 1, "name": "maa_start_copilot", "ok": False})
+                    # Idle UI stop queues a safety cancel without needing the model.
+                    worker.stop_agent()
+                    canceled = _wait(lambda: (lambda s: s if len(calls) == 2 and s.get("stop_notice") else None)(worker.get()[0]))
+                    self.assertEqual(calls[1][0][:2], ["cancel", "run12345"])
+                    self.assertEqual(canceled["started_run_id"], "run12345")
+                    self.assertEqual(audit.read()[-1]["scope"], "ui_stop")
+                finally:
+                    worker.stop()
+                    worker.join(timeout=4.0)
 
     def test_denied_maa_start_never_executes_and_returns_denial_to_model(self):
         with _Server() as server, tempfile.TemporaryDirectory() as temp:
