@@ -589,12 +589,14 @@ class DirectAIWorker(threading.Thread):
             if error.get("code"):
                 detail = f"（{str(error['code'])[:60]}）"
             notice = f"取消任务 {run_id} 的请求未确认成功{detail}；任务可能仍在运行，请检查 Maa-Agent 或手动处理。"
+        failure = result.get("error") if isinstance(result.get("error"), dict) else {}
+        if self.audit is not None:
+            # Record before publishing the notice so observers/UI never see a
+            # completed stop request without its corresponding audit entry.
+            self.audit.record("independent_stop", tool="maa_cancel_run", ok=ok, approval="safety_auto", scope=reason, error_code=str(failure.get("code") or "")[:80] or None)
         with self._lock:
             self._activity = ""
             self._stop_notice = notice
-        if self.audit is not None:
-            failure = result.get("error") if isinstance(result.get("error"), dict) else {}
-            self.audit.record("independent_stop", tool="maa_cancel_run", ok=ok, approval="safety_auto", scope=reason, error_code=str(failure.get("code") or "")[:80] or None)
 
     def new_session(self) -> None:
         self.stop_agent()
