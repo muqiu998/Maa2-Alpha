@@ -24,7 +24,7 @@ WORKSPACE = ROOT.parent
 OUT = WORKSPACE / "release" / "out"
 BUILD = OUT / "frostline-installer-build"
 STAGE = BUILD / "payload"
-VERSION = "0.2.0-preview.10"
+VERSION = "0.2.0-preview.11"
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 EXE_NAME = f"Maa2Frostline-Setup-{VERSION}.exe"
 PAYLOAD_NAME = f"Maa2Frostline-payload-{VERSION}.zip"
@@ -195,7 +195,7 @@ def main() -> int:
     shutil.copytree(dist_info / "licenses", licenses / f"imgui-bundle-{version('imgui-bundle')}-licenses")
     shutil.copytree(HERE / "licenses", licenses / "runtime-third-party")
     (licenses / "README-runtime-notices.txt").write_text(
-        "Maa2 Frostline 0.2.0-preview.10 bundled runtime notices\r\n"
+        "Maa2 Frostline 0.2.0-preview.11 bundled runtime notices\r\n"
         "=====================================================\r\n"
         "Python 3.12.3: Python-3.12.3-LICENSE.txt covers CPython and includes terms for bundled libffi, bzip2 and other components.\r\n"
         "OpenSSL 3.0.13 (libcrypto-3.dll, libssl-3.dll): runtime-third-party/OpenSSL-LICENSE-Apache-2.0.txt (Apache License 2.0).\r\n"
