@@ -59,6 +59,19 @@ class AIProviderError(RuntimeError):
     """A sanitized provider/network failure safe to show in the UI."""
 
 
+class ToolsUnsupportedError(AIProviderError):
+    """Provider explicitly rejected the tools schema; plain chat may still work."""
+
+
+def _tools_unsupported(code: int, body: bytes) -> bool:
+    if code not in (400, 422):
+        return False
+    text = body[:65536].decode("utf-8", "replace").lower()
+    mentions_tools = any(token in text for token in ("tool", "function_call", "function calling", "functions"))
+    rejected = any(token in text for token in ("not supported", "unsupported", "does not support", "do not support", "not enabled", "unknown field", "unrecognized", "not available"))
+    return mentions_tools and rejected
+
+
 class AIRequestCancelled(RuntimeError):
     pass
 
@@ -317,7 +330,10 @@ class OpenAICompatibleClient:
                 body = error.read(65536)
             except Exception:
                 body = b""
-            raise AIProviderError(_api_error_message(error.code, body, secret)) from error
+            message = _api_error_message(error.code, body, secret)
+            if tools and _tools_unsupported(error.code, body):
+                raise ToolsUnsupportedError(message) from error
+            raise AIProviderError(message) from error
         except urllib.error.URLError as error:
             raise AIProviderError(_network_error(error.reason, secret)) from error
         except (TimeoutError, socket.timeout) as error:
@@ -495,6 +511,7 @@ class DirectAIWorker(threading.Thread):
         self._progress_view: dict[str, Any] = sanitize_progress_snapshot(None)
         self._tool_trace: list[dict[str, Any]] = []
         self._activity = ""
+        self._tool_fallback = ""
         self._usage: dict[str, Any] | None = None
         self._response: Any = None
         self._test_status = "idle"
@@ -565,6 +582,7 @@ class DirectAIWorker(threading.Thread):
             self._action_error = None
             self._usage = None
             self._tool_trace = []
+            self._tool_fallback = ""
             self._activity = ""
             self._test_status = "idle"
             self._test_message = ""
@@ -621,6 +639,7 @@ class DirectAIWorker(threading.Thread):
             self._action_error = None
             self._usage = None
             self._tool_trace = []
+            self._tool_fallback = ""
             self._activity = "正在思考…"
             self._messages.append({"role": "user", "text": text, "pending": False})
             self._messages.append({"role": "assistant", "text": "…", "pending": True})
@@ -651,17 +670,28 @@ class DirectAIWorker(threading.Thread):
             client = OpenAICompatibleClient(config, self.store)
             final_answer = ""
             calls_used = 0
+            tools_mode = "auto"
             for round_index in range(MAX_TOOL_ROUNDS + 1):
                 with self._lock:
                     self._activity = "正在思考…" if round_index == 0 else "正在整理只读查询结果…"
-                turn = client.stream_turn(
-                    api_messages,
-                    self._cancel,
-                    self._append_delta,
-                    usage_handler,
-                    self._set_response,
-                    tools=tool_definitions,
-                )
+                try:
+                    turn = client.stream_turn(
+                        api_messages,
+                        self._cancel,
+                        self._append_delta,
+                        usage_handler,
+                        self._set_response,
+                        tools=tool_definitions if tools_mode == "auto" else None,
+                    )
+                except ToolsUnsupportedError:
+                    if round_index != 0 or tools_mode != "auto" or self._cancel.is_set():
+                        raise
+                    tools_mode = "plain"
+                    with self._lock:
+                        self._tool_fallback = "此模型不接受工具参数；已切换为纯只读聊天，不会读写工具或操作游戏。"
+                        self._activity = "模型不支持工具调用，改用纯只读聊天…"
+                        audit("tools_fallback", tool="chat_completions", ok=True, scope="readonly_plain_chat")
+                    continue
                 if self._cancel.is_set():
                     raise AIRequestCancelled()
                 if not turn.tool_calls:
@@ -823,6 +853,7 @@ class DirectAIWorker(threading.Thread):
                 "usage": usage,
                 "activity": self._activity,
                 "tool_trace": [dict(item) for item in self._tool_trace],
+                "tool_fallback": self._tool_fallback,
                 "approval": self._approval_gate.pending(),
                 "maa_backend": self.backend.status(),
                 "capabilities": {"chat": configured, "streaming": configured, "tools": configured, "tool_scope": "read_only_and_approved_control", "game_control": bool(self.backend.available), "approval_required_for_start": True},
@@ -851,6 +882,7 @@ class DirectAIWorker(threading.Thread):
                         self._action_error = None
                         self._usage = None
                         self._tool_trace = []
+                        self._tool_fallback = ""
                         self._activity = ""
                 elif kind == "test":
                     self._handle_test()

@@ -54,7 +54,7 @@ CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.2.0-preview.8"
+VERSION = "0.2.0-preview.9"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {
@@ -2067,10 +2067,12 @@ class FrostlineApp:
             elif running:
                 activity = str(snapshot.get("activity") or "正在流式回复…")
                 trace = snapshot.get("tool_trace") or []
-                suffix = f"（已调用只读工具 {len(trace)} 次）" if trace else ""
-                helper, helper_color = f"AI {activity}{suffix} 可点击「停止」取消；不会操作游戏。", p.text_secondary
+                suffix = f"（已调用工具 {len(trace)} 次）" if trace else ""
+                helper, helper_color = f"AI {activity}{suffix} 可点击「停止」取消；敏感启动只按你的批准执行。", p.text_secondary
+            elif str(snapshot.get("tool_fallback") or ""):
+                helper, helper_color = str(snapshot["tool_fallback"]), pack(*WARN)
             else:
-                helper, helper_color = "Enter 发送 · 只读工具预览；消息、工具查询和进度摘要会发送到你选择的 AI 服务", p.text_secondary
+                helper, helper_color = "Enter 发送 · 工具与批准规则生效；消息、查询结果和进度摘要会发送到你选择的 AI 服务", p.text_secondary
         elif chat_error:
             helper, helper_color = chat_error, pack(*ERROR)
         elif action_error:
