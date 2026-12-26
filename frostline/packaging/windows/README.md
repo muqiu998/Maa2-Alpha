@@ -1,6 +1,6 @@
 # Frostline Windows offline installer builder
 
-This directory builds `Maa2Frostline-Setup-0.2.0-preview.1.exe`, a self-contained **Frostline desktop viewer** installer. It is an unsigned technical-preview build, not yet an approved public release.
+This directory builds `Maa2Frostline-Setup-0.2.0-preview.2.exe`, a self-contained **Frostline desktop viewer** installer. It is an unsigned technical-preview build, not yet an approved public release.
 
 ## Scope
 
@@ -8,7 +8,7 @@ This directory builds `Maa2Frostline-Setup-0.2.0-preview.1.exe`, a self-containe
 - Embeds a trimmed local CPython 3.12.3 runtime plus the already-installed `imgui-bundle 1.93.101` wheel. Only runtime binaries loaded by the app/self-test are allowlisted (OpenSSL/libffi plus required CPython extensions); unused Tcl/Tk, SQLite, test and optional extensions are excluded. PyInstaller, Inno Setup, NSIS and online package indexes are not used.
 - Payload `LICENSES/` includes CPython's LICENSE, imgui-bundle notices and OpenSSL/XZ third-party texts (`packaging/windows/licenses/`). This is a candidate notice set requiring final legal/SBOM sign-off, not a signed clearance.
 - Ships only explicitly allowlisted original Frostline assets and project code/licences. It never copies `settings.json`, `config.json`, `ai_config.json`, `themes.local*`, logs, chat bridge descriptors, official/local theme artwork, game stage tables or run/debug data.
-- `0.2.0-preview.1` adds `ai_settings.py` and `ai_worker.py`: an OpenAI-compatible/local-model direct chat preview with OS-protected API keys, streaming, stop and redacted errors. DSH remains an optional backend. The direct mode is deliberately read-only and has no tools/game-control; the installer does not bundle Maa-Agent or DSH. No new third-party Python package is required beyond the existing bundled CPython/OpenSSL/imgui runtime.
+- `0.2.0-preview.2` adds `ai_settings.py`, `ai_worker.py` and `readonly_tools.py`: an OpenAI-compatible/local-model direct chat preview with OS-protected API keys, streaming, stop and redacted errors, plus three whitelisted read-only progress tools using OpenAI-compatible function calling. DSH remains an optional backend. The direct mode has no write/game-control tools, shell/filesystem/network tools or Maa-Agent execution; the installer does not bundle Maa-Agent or DSH. No new third-party Python package is required beyond the existing bundled CPython/OpenSSL/imgui runtime.
 - Does not install the DSH plugin, Maa-Agent, MAA resources, an emulator, or game data. The DSH plugin and MAA integration remain separate components. A first run without user data opens with the original Nightfall theme and a full, clearly labeled fictional demo; real progress appears automatically when a valid local workspace/per-user dataset is present, or optionally through the in-app picker or manual `config.json`/`MAA2_HOME` paths.
 - No code signing certificate is available in this repository. Windows may show an unknown-publisher warning. Do not describe these internal artifacts as signed production releases.
 
@@ -24,8 +24,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\buil
 
 Artifacts:
 
-- `Maa2Frostline-Setup-0.2.0-preview.1.exe` — WinForms setup with embedded payload, Start Menu shortcut and per-user uninstall registration; when copied as `Uninstall.exe` it removes its own install directory and shortcuts.
-- `Maa2Frostline-payload-0.2.0-preview.1.zip` — deterministic staging archive.
+- `Maa2Frostline-Setup-0.2.0-preview.2.exe` — WinForms setup with embedded payload, Start Menu shortcut and per-user uninstall registration; when copied as `Uninstall.exe` it removes its own install directory and shortcuts.
+- `Maa2Frostline-payload-0.2.0-preview.2.zip` — deterministic staging archive.
 - `frostline-installer-build-report.json` — sizes, exact component versions and SHA-256 values for this build.
 
 Build outputs are not bit-for-bit reproducible across compilers/timestamps; the report records the exact tested hashes.

@@ -12,7 +12,8 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ai_settings  # noqa: E402
-from ai_worker import DirectAIWorker  # noqa: E402
+from ai_worker import DirectAIWorker, MAX_TOOL_ROUNDS  # noqa: E402
+from demo_data import build_demo_snapshot  # noqa: E402
 
 SECRET = "test-secret-1234567890"
 
@@ -73,6 +74,9 @@ class _MockHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.end_headers()
         try:
+            if isinstance(model, str) and model.startswith("tool-"):
+                self._serve_tool_scenario(model, payload["messages"])
+                return
             if model == "slow":
                 self.wfile.write("data: {\"choices\":[{\"delta\":{\"content\":\"第一段\"}}]}\n\n".encode("utf-8"))
                 self.wfile.flush()
@@ -95,6 +99,48 @@ class _MockHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
+
+
+    def _serve_tool_scenario(self, model, messages):
+        """Scripted OpenAI-compatible fragmented tool-call streams for local tests."""
+        def emit(delta, finish=None):
+            event = {"choices": [{"delta": delta, "finish_reason": finish}]}
+            self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8"))
+            self.wfile.flush()
+
+        has_tool_result = any(isinstance(m, dict) and m.get("role") == "tool" for m in messages)
+        if model == "tool-loop" or not has_tool_result:
+            if model == "tool-loop":
+                name, arguments = "get_progress_overview", "{}"
+            elif model == "tool-unknown":
+                name, arguments = "get_filesystem", "{}"
+            elif model == "tool-bad-json":
+                name, arguments = "get_current_chapter_stages", "{not-json"
+            elif model == "tool-stages":
+                name, arguments = "get_current_chapter_stages", '{"section":"ex"}'
+            elif model == "tool-chapters":
+                name, arguments = "list_chapters", "{}"
+            else:
+                name, arguments = "get_progress_overview", "{}"
+            # Split both name and arguments across deltas to verify accumulation.
+            emit({"tool_calls": [{"index": 0, "id": "call_test_1", "type": "function", "function": {"name": name[:6], "arguments": arguments[:3]}}]})
+            emit({"tool_calls": [{"index": 0, "function": {"name": name[6:], "arguments": arguments[3:]}}]})
+            emit({}, "tool_calls")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
+        if model == "tool-bad-json" and sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "tool") == 1:
+            emit({"content": "参数格式有误，我会改为无参数查询。"})
+            emit({"tool_calls": [{"index": 0, "id": "call_test_2", "type": "function", "function": {"name": "list_chapters", "arguments": "{}"}}]})
+            emit({}, "tool_calls")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
+        emit({"content": "工具结果已收到，这是最终只读回答。"})
+        emit({}, "stop")
+        self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"total_tokens": 21}}) + "\n\n").encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
 
 
 class _Server:
@@ -212,7 +258,8 @@ class AIWorkerTests(unittest.TestCase):
                 state = worker.get()[0]
                 self.assertTrue(state["connected"])
                 self.assertEqual(state["provider_label"], "OpenAI 兼容")
-                self.assertFalse(state["capabilities"]["tools"])
+                self.assertTrue(state["capabilities"]["tools"])
+                self.assertEqual(state["capabilities"]["tool_scope"], "read_only")
                 self.assertFalse(state["capabilities"]["game_control"])
                 worker.send("请总结当前进度")
                 done = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
@@ -327,6 +374,130 @@ class AIWorkerTests(unittest.TestCase):
         finally:
             worker.stop()
             worker.join(timeout=4.0)
+
+    def test_tool_call_roundtrip_is_readonly_and_fragmented_deltas_accumulate(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="tool-once")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.set_progress_snapshot(build_demo_snapshot())
+            worker.start()
+            try:
+                worker.send("请核对我的当前进度")
+                state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                self.assertEqual(state["messages"][-1]["text"], "工具结果已收到，这是最终只读回答。")
+                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_progress_overview", "ok": True}])
+                self.assertEqual(state["activity"], "")
+                self.assertEqual(state["usage"]["total_tokens"], 21)
+                self.assertIsNone(state["stream_error"])
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                self.assertEqual(len(posts), 2)
+                tools = posts[0]["payload"]["tools"]
+                self.assertEqual([tool["function"]["name"] for tool in tools], ["get_progress_overview", "list_chapters", "get_current_chapter_stages"])
+                self.assertEqual(posts[0]["payload"]["tool_choice"], "auto")
+                self.assertTrue(all("只读" in tool["function"]["description"] for tool in tools))
+                followup = posts[1]["payload"]["messages"]
+                self.assertEqual([m["role"] for m in followup[:4]], ["system", "user", "assistant", "tool"])
+                assistant_call = followup[2]
+                self.assertIsNone(assistant_call["content"])
+                self.assertEqual(assistant_call["tool_calls"][0]["id"], "call_test_1")
+                self.assertEqual(assistant_call["tool_calls"][0]["function"]["name"], "get_progress_overview")
+                self.assertEqual(assistant_call["tool_calls"][0]["function"]["arguments"], "{}")
+                tool_result = json.loads(followup[3]["content"])
+                self.assertEqual(followup[3]["tool_call_id"], "call_test_1")
+                self.assertTrue(tool_result["ok"])
+                self.assertEqual(tool_result["data_kind"], "original_demo_fiction")
+                self.assertEqual(tool_result["current_target"]["code"], "AUR-EX-04")
+                self.assertNotIn(SECRET, json.dumps(state, ensure_ascii=False))
+                for request in posts:
+                    self.assertEqual(request["headers"]["Authorization"], "Bearer " + SECRET)
+                    self.assertNotIn(SECRET, json.dumps(request["payload"], ensure_ascii=False))
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_stage_tool_arguments_reach_registry_and_filter_results(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="tool-stages")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.set_progress_snapshot(build_demo_snapshot())
+            worker.start()
+            try:
+                worker.send("列出当前篇章的 EX 关")
+                state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                self.assertIsNone(state["stream_error"])
+                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_current_chapter_stages", "ok": True}])
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                arguments = json.loads(posts[1]["payload"]["messages"][2]["tool_calls"][0]["function"]["arguments"])
+                self.assertEqual(arguments, {"section": "ex"})
+                result = json.loads(posts[1]["payload"]["messages"][3]["content"])
+                self.assertEqual([section["key"] for section in result["sections"]], ["ex"])
+                self.assertEqual([stage["code"] for stage in result["sections"][0]["stages"]], ["AUR-EX-01", "AUR-EX-02", "AUR-EX-03", "AUR-EX-04"])
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_unknown_tool_is_rejected_and_error_is_returned_to_model(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="tool-unknown")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.set_progress_snapshot(build_demo_snapshot())
+            worker.start()
+            try:
+                worker.send("尝试不存在的工具")
+                state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_filesystem", "ok": False}])
+                self.assertIsNone(state["stream_error"])
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                result = json.loads(posts[1]["payload"]["messages"][3]["content"])
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error"]["code"], "unknown_tool")
+                self.assertIn("只读", result["error"]["message"])
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_malformed_tool_json_returns_error_and_model_can_retry_with_valid_call(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="tool-bad-json")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.set_progress_snapshot(build_demo_snapshot())
+            worker.start()
+            try:
+                worker.send("用错误参数查询")
+                state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                self.assertIsNone(state["stream_error"])
+                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_current_chapter_stages", "ok": False}, {"round": 2, "name": "list_chapters", "ok": True}])
+                self.assertIn("参数格式有误", state["messages"][-1]["text"])
+                self.assertIn("工具结果已收到", state["messages"][-1]["text"])
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                self.assertEqual(len(posts), 3)
+                self.assertEqual([m["role"] for m in posts[1]["payload"]["messages"][-2:]], ["assistant", "tool"])
+                first_error = json.loads(posts[1]["payload"]["messages"][-1]["content"])
+                self.assertEqual(first_error["error"]["code"], "invalid_arguments_json")
+                second_ok = json.loads(posts[2]["payload"]["messages"][-1]["content"])
+                self.assertTrue(second_ok["ok"])
+                self.assertEqual(len(second_ok["chapters"]), 5)
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_runaway_tool_loop_is_bounded(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="tool-loop")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.set_progress_snapshot(build_demo_snapshot())
+            worker.start()
+            try:
+                worker.send("无限调用工具")
+                state = _wait(lambda: (lambda s: s if s["stream_error"] and not s["running"] else None)(worker.get()[0]))
+                self.assertIn("超过轮数上限", state["stream_error"])
+                self.assertEqual(len(state["tool_trace"]), MAX_TOOL_ROUNDS)
+                self.assertEqual(len(state["messages"]), 1)
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                self.assertEqual(len(posts), MAX_TOOL_ROUNDS + 1)
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
 
     def test_redirect_is_not_followed_and_reason_is_sanitized(self):
         with _Server() as server:

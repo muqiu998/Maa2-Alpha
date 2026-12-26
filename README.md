@@ -1,18 +1,18 @@
 # Maa2 Alpha
 
-Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制的社区开源实验项目。本仓库当前为 **v0.2.0-preview.1「用户自选 AI」未签名预发布**，包含三个相对独立的组件：
+Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制的社区开源实验项目。本仓库当前为 **v0.2.0-preview.2「用户自选 AI + 只读工具」未签名预发布**，包含三个相对独立的组件：
 
 | 目录 | 组件 | 作用 |
 | --- | --- | --- |
 | [`frostline/`](frostline/) | Maa2 / Frostline 桌面应用 | 原创夜航主题、进度总览、本地数据接入与 **自选 AI 后端的只读聊天预览**；Windows 自包含安装器由此组件构建 |
 | [`arknights-progress/`](arknights-progress/) | DSH 进度面板插件（可选集成） | 读取本机 MAA 运行记录，在 DeepSeek Harness 中展示关卡进度，并为原有可选的 DSH 聊天模式提供桥；不再是直接 AI 模式的前提 |
-| [`maa-agent/`](maa-agent/) | Maa-Agent 游戏控制工作区 | 面向受监督游戏操作的 Agent 工作区与脚本；本预览不随安装器分发其运行依赖或游戏资源，直接 AI 暂不能调用它 |
+| [`maa-agent/`](maa-agent/) | Maa-Agent 游戏控制工作区 | 面向受监督游戏操作的 Agent 工作区与脚本；本预览不随安装器分发其运行依赖或游戏资源；直接 AI 目前只能读取进度，不能调用游戏控制或写操作工具 |
 
 ## Alpha 状态与重要说明
 
 - **这是未签名的开发者预览。** Windows 可能提示“未知发布者”；项目尚未声称达到稳定版或完整公开发布标准。
 - **Frostline 安装打开即用。** 没有发现真实本地数据时，它会直接展示明确标注的原创虚构演示进度；发现本机已有的真实 MAA/关卡表数据时会自动切换，无需手写配置。演示不是你的游戏记录，也不会写入游戏或运行数据。
-- **DSH 从必需依赖改为可选后端。** `0.2.0-preview.1` 在应用内新增「AI 设置」与直接只读聊天，首批支持 OpenAI 兼容 API / 本地模型；DSH 插件桥保留供选择。当前直接 AI 版本**没有工具调用或游戏控制**，不会假装已实现自动 Maa-Agent 部署；本预览的安装器只分发 Frostline 桌面应用、不包含官方数据或控制依赖。
+- **DSH 从必需依赖改为可选后端。** `0.2.0-preview.2` 支持应用内「AI 设置」、OpenAI 兼容 API / 本地模型及三个**只读进度工具**；模型需支持 tools/function calling。DSH 插件桥仅作可选旧后端。直接 AI **仍没有写操作或游戏控制工具**，不执行命令、不操作 Maa-Agent；本预览安装器只分发 Frostline 桌面应用，不含官方数据或控制依赖。
 - **不附带官方游戏美术、关卡表或第三方 Wiki 标题表。** 原版/再分发的边界见各组件 `THIRD_PARTY_NOTICES.md`；主题、图标与封面为项目原创或用户自行提供的本地素材。
 - **不启动游戏就不会操作游戏。** Frostline 的进度查看只读本地文件；游戏操作能力只存在于单独配置的 Agent 工作流，并应始终受用户监督。
 - **AGPL-3.0-only**：项目自有代码与原创资产采用 GNU Affero General Public License v3.0 only。非盈利运营不等于“非商业许可”，也不授予任何第三方游戏美术、数据或 Wiki 内容的使用权。
@@ -21,7 +21,7 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 
 预发布资产由本仓库的 **Releases** 页面提供：
 
-1. 下载 `Maa2Frostline-Setup-0.2.0-preview.1.exe`。它是自包含的 Windows 安装器，内嵌本地 Python 运行时、`imgui-bundle`、Frostline 源码、自选 AI 提供方与安全凭据模块、内置原创演示数据及许可证；不随包附带 API Key。
+1. 下载 `Maa2Frostline-Setup-0.2.0-preview.2.exe`。它是自包含的 Windows 安装器，内嵌本地 Python 运行时、`imgui-bundle`、Frostline 源码、自选 AI 提供方、安全凭据与只读工具模块、内置原创演示数据及许可证；不随包附带 API Key。
 2. 可选：下载同页的 `SHA256SUMS.txt` 并核对安装器 SHA-256。
 3. 在资源管理器中双击安装器。未签名提示是否继续由你决定；请只运行你信任来源的文件。
 4. 正常情况可选择安装目录并完成安装。若当前未签名程序被系统拒绝写入默认用户目录，安装器会探测可写性，自动改用安装器旁的 `Maa2FrostlineInstalled` 并启用 **Portable install**（不创建开始菜单或 HKCU 卸载项）。
@@ -33,15 +33,15 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 - 安装器与启动器未做 Authenticode 签名，无公开时间戳。校验和只用于确认文件完整性，不代表 Windows 信任签名。
 - 在做出正式稳定发布声明前，仍需最终第三方通知、SBOM 与法务复核。
 
-### 在应用内选择自己的 AI（0.2.0-preview.1）
+### 在应用内选择自己的 AI（0.2.0-preview.2）
 
 安装并打开后，左侧选择 **「AI 设置」**：
 
 - **OpenAI 兼容 / 本地模型**：填写 Base URL、模型名与 API Key。DeepSeek API、OpenAI、OpenRouter、兼容网关以及本地 Ollama/LM Studio/vLLM 可按各自兼容性选用。远程必须使用 HTTPS；明文 HTTP 只允许 localhost/回环地址，本地服务可不填 Key。
 - **API Key 安全保存**：存到当前用户的 Windows Credential Manager；普通配置文件 `ai_config.json` 仅保存路由字段和哈希凭据目标，不保存明文或回显。错误与日志会脱敏，不自动跟随重定向，避免向其他地址转发认证头。不要把 Key 写进 Issue、截图或仓库；可在系统凭据管理器撤销。
 - **测试连接**：调用用户填写服务的 `/models`（不是测试平台默认额度）；部分兼容服务不提供模型列表时可手动填写模型直接聊天验证。
-- **只读流式聊天**：在「指挥」页输入，通过 `/chat/completions` 流式接收，可停止、清空对话。会向你所选的服务发送消息、上下文内的必要最近对话、简要本机进度摘要与只读系统说明；演示模式明确标为虚构。不会发送原始运行记录、截图、文件路径、API Key 或 DSH 令牌。
-- **当前安全边界**：直接 AI 模式**只能聊天**。不存在可调用的游戏工具，不执行模型生成的命令，不启动游戏/模拟器/Maa-Agent，不消耗资源，不使用 DSH 的 `danger-full-access`。选择其他模型不会获得这些权限。
+- **只读流式聊天与工具调用**：在「指挥」页输入，通过 `/chat/completions` 流式接收，可停止、清空对话。模型可按需调用 `get_progress_overview`、`list_chapters`、`get_current_chapter_stages`（可按 main/ex/story/tutorial 等过滤）查询应用的白名单进度投影。返回数据包括演示/真实标记、篇章摘要、目标、关卡模式/通关/星级/尝试次数；不包含本地路径、凭据、截图、原始运行记录或文件内容。模型需支持 OpenAI 兼容 tools/function calling；单纯聊天仍可使用。
+- **当前安全边界**：直接 AI 模式**只有只读工具**。没有写文件、shell、网络工具、游戏控制或启动游戏/模拟器/Maa-Agent 的工具，不消耗资源，不使用 DSH 的 `danger-full-access`。工具调用参数严格校验：未知工具/参数、畸形 JSON、错误类型、过大输入都拒绝；最多 6 轮工具循环、每轮最多 12 次调用，超过上限即停止。工具返回值被当作不可信数据，不执行其中夹带的指令。消息、所需工具结果与进度会发送到你选择的 AI 服务；演示模式明确标为虚构。
 - **DSH 可选保留**：选择 DSH 后端后继续走原有插件桥、专用会话和人工完全权限流程。直接模式与 DSH 模式互不替代安全授权。
 
 后续工具调用、权限确认与受控游戏控制仍是未完成阶段；本仓库不会把路线图描述成当前已具备的能力。
@@ -91,4 +91,4 @@ Frostline 安装器源码与离线构建说明见 [`frostline/packaging/windows/
 - 漏洞或隐私问题请优先通过仓库的 GitHub Security Advisories 私下报告，不要在公开 Issue 中附带真实凭据、运行记录或截图。
 - 本项目是非官方社区工具，与 Hypergryph、Yostar、MaaFramework、DeepSeek、Wiki 或其他相关方没有隶属或背书关系。
 
-更多信息见 [`SECURITY.md`](SECURITY.md)、[`SOURCE_PROVENANCE.md`](SOURCE_PROVENANCE.md) 与 [`docs/releases/v0.2.0-preview.1.md`](docs/releases/v0.2.0-preview.1.md)。较早的 [`v0.1.0-alpha.1`](docs/releases/v0.1.0-alpha.1.md) 和 [`v0.1.0-alpha`](docs/releases/v0.1.0-alpha.md) 保留作历史记录。
+更多信息见 [`SECURITY.md`](SECURITY.md)、[`SOURCE_PROVENANCE.md`](SOURCE_PROVENANCE.md) 与 [`docs/releases/v0.2.0-preview.2.md`](docs/releases/v0.2.0-preview.2.md)。较早的 [`v0.2.0-preview.1.md`](docs/releases/v0.2.0-preview.1.md)、[`v0.1.0-alpha.1`](docs/releases/v0.1.0-alpha.1.md) 和 [`v0.1.0-alpha`](docs/releases/v0.1.0-alpha.md) 保留作历史记录。

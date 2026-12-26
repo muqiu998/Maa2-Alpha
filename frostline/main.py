@@ -52,7 +52,7 @@ CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.2.0-preview.1"
+VERSION = "0.2.0-preview.2"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {
@@ -200,7 +200,7 @@ CHAT_QUICK_PROMPTS = [
 DIRECT_AI_QUICK_PROMPTS = [
     ("总结进度", "请根据应用提供的只读上下文，用三句话总结当前篇章进度。"),
     ("数据性质", "当前显示的是真实进度还是虚构演示？请说明判断依据。"),
-    ("下一步建议", "根据当前进度给我一个只读建议；不要假设你可以操作游戏或调用工具。"),
+    ("下一步建议", "请先使用只读进度工具核对当前状态，再给我一个下一步建议；不要尝试操作游戏。"),
 ]
 CHAT_TEXT_SIZE = 14.0
 CHAT_INPUT_SIZE = 14.0
@@ -844,6 +844,7 @@ class FrostlineApp:
         self.snapshot, self.worker_error = self.worker.get()
         self.ai_snapshot = self.ai_worker.get()[0]
         self.ai_worker.set_context(self._ai_context_text())
+        self.ai_worker.set_progress_snapshot(self.snapshot)
         direct = self._is_direct_ai_active()
         self.chat_worker.set_active((not direct) and self.page in ("command", "data"))
         if direct:
@@ -918,7 +919,7 @@ class FrostlineApp:
         if saved["provider"] == PROVIDER_DSH:
             self.ai_status = "已选择 DSH 可选后端。旧 DSH 聊天桥授权流程保持不变；请确保 DSH 正在运行并已加载进度插件。"
         else:
-            self.ai_status = "AI 配置已保存。API Key（如有）只保存在 Windows 凭据管理器；可点击“测试连接”或前往「指挥」页开始只读对话。"
+            self.ai_status = "AI 配置已保存。API Key（如有）只保存在 Windows 凭据管理器；可点击“测试连接”或前往「指挥」页开始只读工具对话（模型需支持工具调用）。"
 
     def _animate(self) -> None:
         smooth = bool(self.settings["smooth"])
@@ -1338,7 +1339,7 @@ class FrostlineApp:
         is_demo = self._is_demo_snapshot()
         direct_ai = self._is_direct_ai_active()
         if page["id"] == "command" and direct_ai:
-            subtitle = "使用你选择的 AI 后端 · 当前为只读对话预览，不会调用工具或操作游戏"
+            subtitle = "使用你选择的 AI 后端 · 可调用只读进度工具；不能写文件、执行命令或操作游戏"
         elif page["id"] == "ai":
             subtitle = "OpenAI 兼容 API / 本地模型，或可选 DSH 后端；密钥不写入普通配置文件"
         if is_demo:
@@ -1663,7 +1664,7 @@ class FrostlineApp:
             body = "回复会逐字显示在这里；可随时点击右上角停止。"
         elif direct:
             title = "与你的 AI 助手开始只读对话"
-            body = f"当前后端：{provider_label}。此阶段不会调用游戏工具、执行命令或消耗游戏资源；对话内容与应用进度摘要会发送到你选择的 AI 服务。"
+            body = f"当前后端：{provider_label}。AI 可按需调用内置只读进度工具；不会执行命令、修改文件、启动游戏或消耗资源。消息、工具查询与进度摘要会发送到你选择的 AI 服务。"
         elif chat_error:
             title = "等待 DSH 游戏控制服务"
             body = f"{chat_error}\n请先启动 DSH，并加载「明日方舟进度」插件。"
@@ -1771,9 +1772,9 @@ class FrostlineApp:
 
         if direct:
             p.text("tech", 9.6, x + 20.0, y + 14.0, "MAA2 // BRING YOUR OWN AI", p.text_secondary, 0.85)
-            p.text("bold", 20.0, x + 20.0, y + 28.0, "AI 助手 · 只读对话", p.text_white)
+            p.text("bold", 20.0, x + 20.0, y + 28.0, "AI 助手 · 只读工具", p.text_white)
             detail = f"{provider_label} · {model_name}" if model_name else "等待配置 AI 后端"
-            p.text("small", 11.0, x + 20.0, y + 57.0, p.fit("small", 11.0, detail + "  ·  本阶段不调用工具，不会操作游戏", w - 250.0), p.text_secondary, 0.9)
+            p.text("small", 11.0, x + 20.0, y + 57.0, p.fit("small", 11.0, detail + "  ·  可查询进度，不能控制游戏或执行命令", w - 250.0), p.text_secondary, 0.9)
         else:
             p.text("tech", 9.6, x + 20.0, y + 14.0, "DSH // GAME CONTROL SESSION · OPTIONAL", p.text_secondary, 0.85)
             p.text("bold", 20.0, x + 20.0, y + 28.0, "游戏控制会话", p.text_white)
@@ -2034,9 +2035,12 @@ class FrostlineApp:
             elif stop_recent:
                 helper, helper_color = "已请求停止当前 AI 回复…", pack(*WARN)
             elif running:
-                helper, helper_color = "AI 正在流式回复；可点击「停止」取消。不会操作游戏。", p.text_secondary
+                activity = str(snapshot.get("activity") or "正在流式回复…")
+                trace = snapshot.get("tool_trace") or []
+                suffix = f"（已调用只读工具 {len(trace)} 次）" if trace else ""
+                helper, helper_color = f"AI {activity}{suffix} 可点击「停止」取消；不会操作游戏。", p.text_secondary
             else:
-                helper, helper_color = "Enter 发送 · 只读对话预览；进度摘要和消息会发送到你选择的 AI 服务", p.text_secondary
+                helper, helper_color = "Enter 发送 · 只读工具预览；消息、工具查询和进度摘要会发送到你选择的 AI 服务", p.text_secondary
         elif chat_error:
             helper, helper_color = chat_error, pack(*ERROR)
         elif action_error:
@@ -2149,7 +2153,7 @@ class FrostlineApp:
             if direct and not connected_ui:
                 placeholder = "请先在「AI 设置」配置并保存 AI 后端"
             elif direct:
-                placeholder = "输入消息，和你的 AI 助手只读聊天…"
+                placeholder = "输入消息，例如：请帮我查询当前篇章各关的进度…"
             elif not connected_ui:
                 placeholder = "等待 DSH 游戏控制服务…"
             elif permission != FULL_ACCESS_PRESET:
@@ -3111,7 +3115,7 @@ class FrostlineApp:
         p.panel(x, y, w, h, 18.0, alpha=min(0.62, self.glass * 0.95))
         p.text("tech", 9.4, x + 30.0, y + 20.0, "AI PROVIDER // BRING YOUR OWN MODEL", p.accent_color, 0.9)
         p.text("bold", 20.0, x + 30.0, y + 36.0, "选择你的 AI 后端", p.text_white)
-        p.text("small", 10.4, x + 30.0, y + 66.0, "当前预览只开放只读对话，不会调用工具或控制游戏。DSH 不再是必需组件。", p.text_secondary, 0.92)
+        p.text("small", 10.4, x + 30.0, y + 66.0, "当前开放只读进度查询工具，不会写文件、执行命令或控制游戏。DSH 不再是必需组件。", p.text_secondary, 0.92)
         direct_draft = self.ai_draft_provider == PROVIDER_OPENAI_COMPATIBLE
         if self._draw_ai_provider_card(p, "provider_openai", "OpenAI 兼容 API / 本地模型", "DeepSeek API、OpenAI、OpenRouter、Ollama、LM Studio、vLLM 等", "用户提供 Base URL、模型名和 API Key；本地回环服务可免 Key", x + 24.0, y + 94.0, 464.0, direct_draft):
             self.ai_draft_provider = PROVIDER_OPENAI_COMPATIBLE
@@ -3137,7 +3141,7 @@ class FrostlineApp:
         else:
             p.text("bold", 15.0, x + 32.0, y + 242.0, "DSH 模式保持原有授权流程", p.text_white)
             p.text("small", 11.2, x + 32.0, y + 274.0, "选择后，「指挥」页继续连接 DSH 专用会话。只有用户点击“允许完全权限”后，Agent 才能访问本机命令、ADB 与模拟器。", p.text_secondary, 0.92)
-            p.text("small", 11.2, x + 32.0, y + 300.0, "本应用的直接 AI 模式不使用 DSH 的完全权限；当前仅进行只读对话，不会因为选择了 AI 就获得游戏控制能力。", p.text_secondary, 0.92)
+            p.text("small", 11.2, x + 32.0, y + 300.0, "本应用的直接 AI 模式不使用 DSH 的完全权限；当前仅提供只读进度工具，不会因为选择了 AI 就获得游戏控制能力。", p.text_secondary, 0.92)
             save_clicked = self._draw_setup_button(p, "save_ai_dsh", "保存 DSH 选择", x + 32.0, y + 430.0, 184.0, 36.0)
         if save_clicked:
             self._save_ai_draft()
@@ -3159,7 +3163,7 @@ class FrostlineApp:
                 color = pack(*SUCCESS) if test_status == "ok" else pack(*ERROR) if test_status == "error" else p.text_secondary
                 p.wrapped_text("regular", 10.2, x + 32.0, status_y, "连接测试：" + test_message, color, 0.95, wrap_width=w - 64.0)
         p.line(x + 30.0, y + h - 78.0, x + w - 30.0, y + h - 78.0, pack(160, 205, 238, 0.12), 1.0)
-        p.text("small", 9.8, x + 32.0, y + h - 62.0, "只读预览：AI 只能聊天，不能调用工具、执行命令、启动游戏或修改文件。消息与进度摘要会发送到你选择的服务。", p.text_muted, 0.92)
+        p.text("small", 9.8, x + 32.0, y + h - 62.0, "只读工具预览：AI 可查询进度，不能写文件、执行命令、启动游戏或修改游戏状态。消息、工具查询与结果会发送到你选择的服务。", p.text_muted, 0.92)
         p.text("small", 9.8, x + 32.0, y + h - 36.0, "API Key 由 Windows 凭据管理器保护，不写入 ai_config.json、日志或快照；重新安装前请在系统中自行撤销旧 Key。", p.text_muted, 0.92)
 
     def _draw_theme_page(self, p: Painter) -> None:
@@ -4060,7 +4064,8 @@ def self_test() -> dict[str, Any]:
             "providers": ["openai_compatible", "dsh"],
             "direct_chat": True,
             "streaming": True,
-            "tools_enabled": False,
+            "readonly_tools": ["get_progress_overview", "list_chapters", "get_current_chapter_stages"],
+            "write_tools": False,
             "game_control_via_direct_ai": False,
             "key_storage": "Windows Credential Manager (user generic credential)",
         }
