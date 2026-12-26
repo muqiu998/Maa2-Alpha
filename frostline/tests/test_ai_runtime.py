@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ai_settings  # noqa: E402
 from ai_worker import DirectAIWorker, MAX_TOOL_ROUNDS  # noqa: E402
 from demo_data import build_demo_snapshot  # noqa: E402
+from maa_control import MaaAgentBackend  # noqa: E402
 
 SECRET = "test-secret-1234567890"
 
@@ -69,6 +70,15 @@ class _MockHandler(BaseHTTPRequestHandler):
             return
         if model == "bad-json":
             self._json(200, {"choices": [{"message": {"role": "assistant", "content": "non-stream fallback reply"}}], "usage": {"total_tokens": 12}})
+            return
+        if model == "plain-only":
+            if "tools" in payload or "tool_choice" in payload:
+                self._json(400, {"error": {"message": "tools parameter is not supported by this model"}})
+            else:
+                self._json(200, {"choices": [{"message": {"role": "assistant", "content": "纯聊天已降级成功"}}], "usage": {"total_tokens": 7}})
+            return
+        if model == "bad-other":
+            self._json(400, {"error": {"message": "invalid temperature value"}})
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -642,6 +652,56 @@ class AIWorkerTests(unittest.TestCase):
             # Direct approved-start entrypoint rejects callers that do not pass the gate decision.
             denied = tools.execute_approved_start({"job_file": "demo-job.json"}, approved=False)
             self.assertEqual(denied["error"]["code"], "approval_denied")
+
+    def test_explicit_tools_rejection_retries_once_as_plain_readonly_chat(self):
+        with _Server() as server, tempfile.TemporaryDirectory() as temp:
+            from audit_log import AuditLog
+
+            audit = AuditLog(Path(temp) / "ai_audit.jsonl")
+            config, store = self._config(server.base, model="plain-only")
+            worker = DirectAIWorker(config, store, interval=0.02, backend=MaaAgentBackend(None, None, None), approval_timeout=5.0, audit_log=audit)
+            worker.set_progress_snapshot(build_demo_snapshot())
+            worker.start()
+            try:
+                worker.send("只聊天，不调用工具")
+                state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                self.assertEqual(state["messages"][-1]["text"], "纯聊天已降级成功")
+                self.assertIn("纯只读聊天", state["tool_fallback"])
+                self.assertEqual(state["tool_trace"], [])
+                self.assertIsNone(state["stream_error"])
+                self.assertEqual(state["usage"]["total_tokens"], 7)
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                self.assertEqual(len(posts), 2)
+                self.assertIn("tools", posts[0]["payload"])
+                self.assertIn("tool_choice", posts[0]["payload"])
+                self.assertNotIn("tools", posts[1]["payload"])
+                self.assertNotIn("tool_choice", posts[1]["payload"])
+                self.assertEqual(posts[1]["payload"]["messages"], posts[0]["payload"]["messages"])
+                self.assertNotIn(SECRET, json.dumps(state, ensure_ascii=False))
+                events = audit.read()
+                self.assertEqual(events[-1]["event"], "tools_fallback")
+                self.assertEqual(events[-1]["scope"], "readonly_plain_chat")
+                self.assertEqual(events[-1]["tool"], "chat_completions")
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_unrelated_bad_request_is_not_silently_downgraded(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="bad-other")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.start()
+            try:
+                worker.send("触发普通400")
+                state = _wait(lambda: (lambda s: s if not s["running"] and s.get("stream_error") else None)(worker.get()[0]))
+                self.assertIn("请求参数被服务拒绝", state["stream_error"])
+                self.assertEqual(state["tool_fallback"], "")
+                self.assertEqual(state["tool_trace"], [])
+                self.assertEqual(len([item for item in server.httpd.requests if item["method"] == "POST"]), 1)
+                self.assertEqual(len(state["messages"]), 1)
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
 
     def test_redirect_is_not_followed_and_reason_is_sanitized(self):
         with _Server() as server:
