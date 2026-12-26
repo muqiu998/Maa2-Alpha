@@ -54,7 +54,7 @@ CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.2.0-preview.5"
+VERSION = "0.2.0-preview.6"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {

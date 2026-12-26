@@ -24,7 +24,7 @@ WORKSPACE = ROOT.parent
 OUT = WORKSPACE / "release" / "out"
 BUILD = OUT / "frostline-installer-build"
 STAGE = BUILD / "payload"
-VERSION = "0.2.0-preview.5"
+VERSION = "0.2.0-preview.6"
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 EXE_NAME = f"Maa2Frostline-Setup-{VERSION}.exe"
 PAYLOAD_NAME = f"Maa2Frostline-payload-{VERSION}.zip"
@@ -46,6 +46,47 @@ ORIGINAL_ASSETS = [
     "assets/theme_nightfall.png",
 ]
 APP_FILES = ["main.py", "ui.py", "progress.py", "worker.py", "chat_worker.py", "ai_settings.py", "ai_worker.py", "readonly_tools.py", "approvals.py", "maa_control.py", "audit_log.py", "job_library.py", "run_health.py", "data_setup.py", "demo_data.py", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "config.example.json"]
+MAA_AGENT_SOURCE = WORKSPACE / "maa-agent"
+MAA_AGENT_DISTRIBUTIONS = ("maa", "numpy", "numpy.libs", "PIL", "MaaAgentBinary", "strenum")
+MAA_AGENT_METADATA = ("maafw-*.dist-info", "pillow-*.dist-info", "strenum-*.dist-info", "numpy-*.dist-info", "MaaAgentBinary-*.dist-info")
+
+
+def stage_portable_maa_agent(stage: Path) -> dict:
+    """Add Maa-Agent source and already-installed dependencies to the shared runtime.
+
+    Never copy the development venv launcher, editable metadata, runtime records,
+    screenshots, pip, credentials or logs. MAA/maa-cli installation and device
+    configuration remain external user prerequisites.
+    """
+    site_source = MAA_AGENT_SOURCE / ".venv" / "Lib" / "site-packages"
+    if not (MAA_AGENT_SOURCE / "maa_agent" / "__main__.py").is_file() or not site_source.is_dir():
+        raise FileNotFoundError("Maa-Agent source or dependency environment is missing; offline bundled build cannot continue")
+    site_target = stage / "Lib" / "site-packages"
+    def ignore_private(directory: str, names: list[str]) -> set[str]:
+        ignored = {name for name in names if name in {".venv", ".runtime", ".git", "__pycache__", ".pytest_cache", ".mypy_cache", "logs"} or name.endswith((".pyc", ".pyo", ".log", ".tmp"))}
+        return ignored
+    for name in MAA_AGENT_DISTRIBUTIONS:
+        source = site_source / name
+        if not source.is_dir():
+            raise FileNotFoundError(f"Maa-Agent dependency missing: {name}")
+        shutil.copytree(source, site_target / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+    for pattern in MAA_AGENT_METADATA:
+        source = next(iter(site_source.glob(pattern)), None)
+        if source is None:
+            raise FileNotFoundError(f"Maa-Agent metadata missing: {pattern}")
+        shutil.copytree(source, site_target / source.name, ignore=shutil.ignore_patterns("RECORD", "direct_url.json", "INSTALLER"))
+    # Import from the portable site-packages, not the developer's editable path.
+    shutil.copytree(MAA_AGENT_SOURCE / "maa_agent", site_target / "maa_agent", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    workspace_target = stage / "maa-agent"
+    shutil.copytree(MAA_AGENT_SOURCE, workspace_target, ignore=ignore_private)
+    included_licenses = []
+    for pattern in MAA_AGENT_METADATA:
+        source = next(iter(site_source.glob(pattern)))
+        for rel in ("LICENSE", "LICENSE.txt", "LICENSE.md", "licenses", "sboms"):
+            candidate = source / rel
+            if candidate.is_file() or candidate.is_dir():
+                included_licenses.append(f"{source.name}/{rel}")
+    return {"version": "0.1.0", "status": "bundled-portable-without-editable-venv", "dependencies": list(MAA_AGENT_DISTRIBUTIONS), "licenseArtifacts": included_licenses, "externalPrerequisites": ["MAA/maa-cli and Core resources", "user-owned emulator/ADB configuration", "explicit per-action approval"]}
 
 
 def sha256(path: Path) -> str:
@@ -103,7 +144,9 @@ def main() -> int:
             "product": "Maa2 Frostline",
             "version": VERSION,
             "builtAtUtc": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
-            "builder": "offline CPython runtime + installed imgui-bundle + .NET Framework csc; no PyInstaller/Inno/network",
+            "builder": "offline CPython runtime + installed imgui-bundle + portable Maa-Agent dependencies + .NET Framework csc; no PyInstaller/Inno/network",
+            "maaAgentBundled": (STAGE / "maa-agent" / "maa_agent" / "__main__.py").is_file(),
+            "maaAgentDependencies": list(MAA_AGENT_DISTRIBUTIONS),
             "python": platform.python_version(),
             "imguiBundle": version("imgui-bundle"),
             "payloadFiles": len(files),
@@ -152,7 +195,7 @@ def main() -> int:
     shutil.copytree(dist_info / "licenses", licenses / f"imgui-bundle-{version('imgui-bundle')}-licenses")
     shutil.copytree(HERE / "licenses", licenses / "runtime-third-party")
     (licenses / "README-runtime-notices.txt").write_text(
-        "Maa2 Frostline 0.2.0-preview.5 bundled runtime notices\r\n"
+        "Maa2 Frostline 0.2.0-preview.6 bundled runtime notices\r\n"
         "=====================================================\r\n"
         "Python 3.12.3: Python-3.12.3-LICENSE.txt covers CPython and includes terms for bundled libffi, bzip2 and other components.\r\n"
         "OpenSSL 3.0.13 (libcrypto-3.dll, libssl-3.dll): runtime-third-party/OpenSSL-LICENSE-Apache-2.0.txt (Apache License 2.0).\r\n"
@@ -172,6 +215,8 @@ def main() -> int:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
 
+    maa_agent_info = stage_portable_maa_agent(STAGE)
+    print(f"bundled portable Maa-Agent: {len(maa_agent_info['dependencies'])} dependency packages, external MAA/maa-cli remains a user prerequisite")
     print(f"staged {sum(1 for path in STAGE.rglob('*') if path.is_file())} payload files -> {STAGE}")
     print("Next: packaging/windows/build_windows.ps1 compiles launcher/installer via csc (a direct PowerShell child; Python-spawned csc is denied output access in this environment).")
     return 0
