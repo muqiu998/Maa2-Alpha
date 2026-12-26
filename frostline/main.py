@@ -24,6 +24,16 @@ from typing import Any
 
 from imgui_bundle import hello_imgui, imgui, immapp, ImVec2
 
+from ai_settings import (
+    AI_CONFIG_FILENAME,
+    AIConfigError,
+    PROVIDER_DSH,
+    PROVIDER_OPENAI_COMPATIBLE,
+    default_secret_store,
+    load_ai_config,
+    save_ai_config,
+)
+from ai_worker import DirectAIWorker
 from chat_worker import FrostlineChatWorker
 from data_setup import pick_folder, pick_json_file, save_selection
 from demo_data import DEMO_NOTICE, build_demo_snapshot
@@ -37,11 +47,12 @@ from worker import DataWorker
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
 SETTINGS_PATH = ROOT / "settings.json"
+AI_CONFIG_PATH = ROOT / AI_CONFIG_FILENAME
 CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.1.0-alpha.1"
+VERSION = "0.2.0-preview.1"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {
@@ -93,6 +104,14 @@ PAGES = [
         "title": "篇章识别",
         "subtitle": "从游戏关卡表自动识别主线与活动篇章",
         "icon": "layers",
+    },
+    {
+        "id": "ai",
+        "nav": "AI 设置",
+        "nav_en": "AI BACKEND",
+        "title": "AI 提供方",
+        "subtitle": "选择自己的 AI 后端；API Key 只保存在 Windows 凭据管理器",
+        "icon": "ai",
     },
     {
         "id": "theme",
@@ -177,6 +196,11 @@ CHAT_QUICK_PROMPTS = [
     ("打开游戏", "请打开明日方舟并进入主界面，先观察当前画面，不要开始关卡。"),
     ("检查环境", "请检查 Maa-Agent、MAA CLI 和模拟器连接是否正常，先不要开始关卡。"),
     ("观察画面", "请观察当前游戏画面，告诉我现在在哪个界面。"),
+]
+DIRECT_AI_QUICK_PROMPTS = [
+    ("总结进度", "请根据应用提供的只读上下文，用三句话总结当前篇章进度。"),
+    ("数据性质", "当前显示的是真实进度还是虚构演示？请说明判断依据。"),
+    ("下一步建议", "根据当前进度给我一个只读建议；不要假设你可以操作游戏或调用工具。"),
 ]
 CHAT_TEXT_SIZE = 14.0
 CHAT_INPUT_SIZE = 14.0
@@ -489,6 +513,18 @@ class FrostlineApp:
         self.setup_manual = str(loaded_config.get("manual_state_path") or "")
         self.setup_status = ""
         self.setup_status_kind = "info"
+        self.ai_secret_store = default_secret_store()
+        loaded_ai, self.ai_config_error = load_ai_config(AI_CONFIG_PATH)
+        self.ai_config: dict[str, Any] = loaded_ai
+        self.ai_draft_provider = str(loaded_ai.get("provider") or PROVIDER_OPENAI_COMPATIBLE)
+        self.ai_draft_base_url = str(loaded_ai.get("base_url") or "")
+        self.ai_draft_model = str(loaded_ai.get("model") or "")
+        self.ai_api_key_input = ""
+        self.ai_status = self.ai_config_error or ""
+        self.ai_status_kind = "error" if self.ai_config_error else "info"
+        self.ai_snapshot: dict[str, Any] = {}
+        self.ai_worker = DirectAIWorker(loaded_ai, self.ai_secret_store)
+        self.ai_worker.start()
         self.themes = discover_themes()
         if not self.themes:
             raise RuntimeError("assets/backgrounds 中没有可用的主题图片")
@@ -631,6 +667,10 @@ class FrostlineApp:
             pass
         try:
             self.chat_worker.stop()
+        except Exception:
+            pass
+        try:
+            self.ai_worker.stop()
         except Exception:
             pass
         self.settings.save()
@@ -802,8 +842,14 @@ class FrostlineApp:
         self.input_clip = None
         self._update_window_drag()
         self.snapshot, self.worker_error = self.worker.get()
-        self.chat_worker.set_active(self.page in ("command", "data"))
-        self.chat_snapshot, self.chat_error = self.chat_worker.get()
+        self.ai_snapshot = self.ai_worker.get()[0]
+        self.ai_worker.set_context(self._ai_context_text())
+        direct = self._is_direct_ai_active()
+        self.chat_worker.set_active((not direct) and self.page in ("command", "data"))
+        if direct:
+            self.chat_snapshot, self.chat_error = self.ai_snapshot, None
+        else:
+            self.chat_snapshot, self.chat_error = self.chat_worker.get()
         if self.page != self.last_page:
             if self.page == "command":
                 self.chat_follow = True
@@ -817,6 +863,62 @@ class FrostlineApp:
             if requested and self.snapshot.get("selected_requested") == requested and resolved and resolved != requested:
                 self.selected_key = None if resolved == self.snapshot["overview"].get("current_chapter_key") else resolved
                 self.worker.set_selected(self.selected_key)
+
+    def _is_direct_ai_active(self) -> bool:
+        return str(self.ai_config.get("provider") or PROVIDER_OPENAI_COMPATIBLE) != PROVIDER_DSH
+
+    def _ai_context_text(self) -> str:
+        """Small read-only summary shared with the user's chosen direct provider."""
+        snapshot = self.snapshot
+        if not snapshot:
+            return "当前尚未读取到进度快照。"
+        overview_state = snapshot.get("overview") or {}
+        chapter = overview_state.get("chapter") or {}
+        meta = overview_state.get("overview") or {}
+        current = chapter.get("current") or {}
+        mode_names = {"normal": "普通", "raid": "突袭", "hard": "磨难", "extra": "额外"}
+        lines = [
+            "数据性质：" + (f"内置原创虚构演示，不是用户真实进度。{DEMO_NOTICE}" if snapshot.get("source_mode") == "demo" else "从用户本机只读加载的真实进度快照。"),
+            f"当前篇章：{chapter.get('title', '未知')}（标识 {chapter.get('prefix') or chapter.get('key') or '无'}）",
+            f"当前篇章通关条目：{chapter.get('cleared_entries', 0)} / {chapter.get('entry_count', 0)}；节点数 {chapter.get('node_count', 0)}",
+            f"统计范围：{meta.get('total_chapters', 0)} 个已识别篇章、{meta.get('total_entries', 0)} 个条目、运行记录 {meta.get('run_count', 0)} 条",
+        ]
+        if current:
+            result_names = {"cleared": "通关", "failed": "失败", "unknown": "结果未知"}
+            result = "已通关" if current.get("cleared") else "最近结果 " + result_names.get(str(current.get("attempt_status")), "未知")
+            lines.append(
+                f"最近目标：{current.get('code', '')} {current.get('name', '')}，模式 {mode_names.get(str(current.get('mode')), current.get('mode', ''))}，{result}"
+            )
+        return "\n".join(lines)
+
+    def _save_ai_draft(self) -> None:
+        try:
+            saved = save_ai_config(
+                AI_CONFIG_PATH,
+                provider=self.ai_draft_provider,
+                base_url=self.ai_draft_base_url,
+                model=self.ai_draft_model,
+                api_key=self.ai_api_key_input,
+                store=self.ai_secret_store,
+            )
+        except (AIConfigError, Exception) as error:
+            self.ai_status = f"保存失败：{error}"
+            self.ai_status_kind = "error"
+            return
+        self.ai_config = saved
+        self.ai_draft_provider = saved["provider"]
+        self.ai_draft_base_url = saved.get("base_url", "")
+        self.ai_draft_model = saved.get("model", "")
+        self.ai_api_key_input = ""
+        self.ai_worker.update_config(saved)
+        self.chat_snapshot = None
+        self.chat_error = None
+        self.chat_input_active = False
+        self.ai_status_kind = "ok"
+        if saved["provider"] == PROVIDER_DSH:
+            self.ai_status = "已选择 DSH 可选后端。旧 DSH 聊天桥授权流程保持不变；请确保 DSH 正在运行并已加载进度插件。"
+        else:
+            self.ai_status = "AI 配置已保存。API Key（如有）只保存在 Windows 凭据管理器；可点击“测试连接”或前往「指挥」页开始只读对话。"
 
     def _animate(self) -> None:
         smooth = bool(self.settings["smooth"])
@@ -1166,6 +1268,8 @@ class FrostlineApp:
                 p.icon_command(icon_x, center_y - 8.0, 16.0, icon_color, 1.25)
             elif page["id"] == "chapters":
                 p.icon_layers(icon_x, center_y - 8.0, 16.0, icon_color, 1.3)
+            elif page["id"] == "ai":
+                p.icon_snowflake(icon_x + 8.0, center_y - 8.0, 8.5, icon_color, 1.25)
             elif page["id"] == "theme":
                 p.icon_palette(icon_x, center_y - 8.0, 16.0, icon_color, 1.3)
             else:
@@ -1232,6 +1336,11 @@ class FrostlineApp:
         counts = overview.get("overview", {})
         subtitle = page["subtitle"]
         is_demo = self._is_demo_snapshot()
+        direct_ai = self._is_direct_ai_active()
+        if page["id"] == "command" and direct_ai:
+            subtitle = "使用你选择的 AI 后端 · 当前为只读对话预览，不会调用工具或操作游戏"
+        elif page["id"] == "ai":
+            subtitle = "OpenAI 兼容 API / 本地模型，或可选 DSH 后端；密钥不写入普通配置文件"
         if is_demo:
             if page["id"] == "overview":
                 subtitle = "演示模式 · 以下名称、时间、星级与通关进度均为原创虚构内容，不是你的游戏记录"
@@ -1239,14 +1348,14 @@ class FrostlineApp:
                 subtitle = f"原创演示 · {counts.get('total_chapters', 0)} 个虚构篇章 / {counts.get('total_entries', 0)} 个关卡条目，仅用于体验界面"
             elif page["id"] == "data":
                 subtitle = "当前使用内置原创演示进度 · 可在下方接入自己的真实本地数据"
-            elif page["id"] == "command":
+            elif page["id"] == "command" and not direct_ai:
                 subtitle = "原创演示不连接游戏；「指挥」仍需另行配置 DSH 与 Maa-Agent"
         elif page["id"] == "chapters" and counts:
             subtitle = f"自动识别主线 {counts.get('mainline_chapters', 0)} 章 · 活动 {counts.get('activity_chapters', 0)} 篇章 · {counts.get('total_entries', 0)} 个关卡条目"
         elif page["id"] == "overview" and counts:
             subtitle = f"自动识别 {counts.get('total_chapters', 0)} 个篇章 / {counts.get('total_entries', 0)} 个关卡条目 · MAA 运行记录 + 已验证补录"
         p.text("bold", 26.0, 252.0, 78.0, page["title"], p.text_white)
-        if is_demo and page["id"] not in ("command", "theme"):
+        if is_demo and page["id"] not in ("command", "theme", "ai"):
             badge = "原创演示 · 非真实进度"
             badge_w = max(92.0, p.measure("small", 10.4, badge)[0] + 22.0)
             badge_x = 252.0 + p.measure("bold", 26.0, page["title"])[0] + 18.0
@@ -1332,6 +1441,8 @@ class FrostlineApp:
             self._draw_command_page(p)
         elif self.page == "chapters":
             self._draw_chapters(p)
+        elif self.page == "ai":
+            self._draw_ai_settings_page(p)
         elif self.page == "theme":
             self._draw_theme_page(p)
         else:
@@ -1445,11 +1556,14 @@ class FrostlineApp:
                 shadow=False,
             )
 
+    def _active_chat_worker(self) -> Any:
+        return self.ai_worker if self._is_direct_ai_active() else self.chat_worker
+
     def _send_chat_message(self) -> None:
         text = self.chat_input.strip()
         if not text:
             return
-        self.chat_worker.send(text)
+        self._active_chat_worker().send(text)
         self.chat_input = ""
         self.chat_input_active = False
         self.chat_focus_requested = True
@@ -1523,14 +1637,34 @@ class FrostlineApp:
         chat_error: str | None,
         stream_error: str | None,
         running: bool,
+        direct: bool = False,
+        provider_label: str = "",
+        config_error: str | None = None,
     ) -> None:
         center_x = x + w * 0.5
         icon_cy = y + max(48.0, min(92.0, h * 0.22))
         p.draw.add_circle_filled(ImVec2(center_x, icon_cy), 25.0, pack(8, 24, 44, 0.78))
         p.draw.add_circle(ImVec2(center_x, icon_cy), 25.0, p.accent_a(0.28), 28, 1.0)
-        p.icon_command(center_x - 15.0, icon_cy - 15.0, 30.0, p.accent_a(0.86), 1.2)
+        if direct:
+            p.icon_snowflake(center_x, icon_cy, 16.0, p.accent_a(0.88), 1.25)
+        else:
+            p.icon_command(center_x - 15.0, icon_cy - 15.0, 30.0, p.accent_a(0.86), 1.2)
 
-        if chat_error:
+        if direct and not connected:
+            title = "尚未配置可用的 AI 后端"
+            body = "请先在左侧「AI 设置」中填写自己的服务地址、模型和 API Key（本地模型可不填 Key），保存后回到这里开始只读对话。"
+            if config_error:
+                body = f"{config_error}\n\n{body}"
+        elif direct and stream_error:
+            title = "上次对话未完成"
+            body = str(stream_error)
+        elif direct and running:
+            title = "AI 正在回复…"
+            body = "回复会逐字显示在这里；可随时点击右上角停止。"
+        elif direct:
+            title = "与你的 AI 助手开始只读对话"
+            body = f"当前后端：{provider_label}。此阶段不会调用游戏工具、执行命令或消耗游戏资源；对话内容与应用进度摘要会发送到你选择的 AI 服务。"
+        elif chat_error:
             title = "等待 DSH 游戏控制服务"
             body = f"{chat_error}\n请先启动 DSH，并加载「明日方舟进度」插件。"
         elif not connected:
@@ -1572,11 +1706,12 @@ class FrostlineApp:
             label_y = body_y + body_h + 12.0
             p.text("small", 10.0, center_x - label_w * 0.5, label_y, label, p.text_secondary, 0.85)
             gap = 10.0
-            chip_w = [p.measure("small", 11.2, item[0])[0] + 32.0 for item in CHAT_QUICK_PROMPTS]
+            quick_prompts = DIRECT_AI_QUICK_PROMPTS if direct else CHAT_QUICK_PROMPTS
+            chip_w = [p.measure("small", 11.2, item[0])[0] + 32.0 for item in quick_prompts]
             row_w = sum(chip_w) + gap * (len(chip_w) - 1)
             chip_x = center_x - row_w * 0.5
             chip_y = label_y + 20.0
-            for index, (text, prompt) in enumerate(CHAT_QUICK_PROMPTS):
+            for index, (text, prompt) in enumerate(quick_prompts):
                 bw = chip_w[index]
                 hovered = self._hovered(chip_x, chip_y, bw, 34.0)
                 clicked = self._clicked(chip_x, chip_y, bw, 34.0)
@@ -1617,6 +1752,7 @@ class FrostlineApp:
         panel_alpha = max(0.62, min(0.90, self.glass + 0.20))
         p.panel(x, y, w, h, 18.0, alpha=panel_alpha)
         snapshot = self.chat_snapshot or {}
+        direct = self._is_direct_ai_active()
         connected = bool(snapshot.get("connected"))
         permission = snapshot.get("permission")
         running = bool(snapshot.get("running"))
@@ -1627,23 +1763,38 @@ class FrostlineApp:
         chat_error = self.chat_error
         connected_ui = connected and not chat_error
         chat_ready = bool(
-            self.input_enabled and connected_ui and permission == FULL_ACCESS_PRESET
+            self.input_enabled and connected_ui and (direct or permission == FULL_ACCESS_PRESET)
         )
         permission_label = CHAT_PERMISSION_LABELS.get(permission or "", permission or "未知")
+        provider_label = str(snapshot.get("provider_label") or "AI")
+        model_name = str(snapshot.get("model") or "")
 
-        p.text("tech", 9.6, x + 20.0, y + 14.0, "DSH // GAME CONTROL SESSION", p.text_secondary, 0.85)
-        p.text("bold", 20.0, x + 20.0, y + 28.0, "游戏控制会话", p.text_white)
-        p.text(
-            "small",
-            11.0,
-            x + 20.0,
-            y + 57.0,
-            "专用会话 · Maa-Agent 自动操作 · 运行中可直接插话",
-            p.text_secondary,
-            0.9,
-        )
+        if direct:
+            p.text("tech", 9.6, x + 20.0, y + 14.0, "MAA2 // BRING YOUR OWN AI", p.text_secondary, 0.85)
+            p.text("bold", 20.0, x + 20.0, y + 28.0, "AI 助手 · 只读对话", p.text_white)
+            detail = f"{provider_label} · {model_name}" if model_name else "等待配置 AI 后端"
+            p.text("small", 11.0, x + 20.0, y + 57.0, p.fit("small", 11.0, detail + "  ·  本阶段不调用工具，不会操作游戏", w - 250.0), p.text_secondary, 0.9)
+        else:
+            p.text("tech", 9.6, x + 20.0, y + 14.0, "DSH // GAME CONTROL SESSION · OPTIONAL", p.text_secondary, 0.85)
+            p.text("bold", 20.0, x + 20.0, y + 28.0, "游戏控制会话", p.text_white)
+            p.text("small", 11.0, x + 20.0, y + 57.0, "可选 DSH 后端 · Maa-Agent 自动操作 · 运行中可直接插话", p.text_secondary, 0.9)
 
-        if chat_error:
+        if direct and not connected:
+            state_color = pack(*WARN)
+            state_label = "待配置 AI"
+        elif direct and stop_recent:
+            state_color = pack(*WARN)
+            state_label = "正在停止…"
+        elif direct and running:
+            state_color = p.accent_color
+            state_label = "AI 回复中"
+        elif direct and stream_error:
+            state_color = pack(*WARN)
+            state_label = "对话已停止"
+        elif direct:
+            state_color = pack(*SUCCESS)
+            state_label = "AI 就绪"
+        elif chat_error:
             state_color = pack(*ERROR)
             state_label = "DSH 未连接"
         elif not connected:
@@ -1695,7 +1846,7 @@ class FrostlineApp:
                 1.0,
                 0,
             )
-            new_label = "新建中…" if new_pending else "新建会话"
+            new_label = "新建中…" if new_pending else ("清空对话" if direct else "新建会话")
             new_label_w = p.measure("small", 10.2, new_label)[0]
             p.text(
                 "small",
@@ -1710,7 +1861,7 @@ class FrostlineApp:
                 self._hand(True)
             if new_clicked:
                 self.chat_new_session_requested_at = self.now
-                self.chat_worker.new_session()
+                self._active_chat_worker().new_session()
                 self._hand(True)
         if running and connected_ui:
             stop_x, stop_y, stop_w, stop_h = pill_x - 10.0 - 92.0, pill_y, 92.0, 30.0
@@ -1746,11 +1897,15 @@ class FrostlineApp:
                 self._hand(True)
             if stop_clicked:
                 self.chat_stop_requested_at = self.now
-                self.chat_worker.stop_agent()
+                self._active_chat_worker().stop_agent()
                 self._hand(True)
         if connected_ui:
-            perm_color = pack(*SUCCESS) if permission == FULL_ACCESS_PRESET else pack(*WARN)
-            perm_text = f"权限 · {permission_label}"
+            if direct:
+                perm_color = p.accent_color
+                perm_text = p.fit("small", 9.8, f"只读 · {provider_label}" + (f" · {model_name}" if model_name else ""), 310.0)
+            else:
+                perm_color = pack(*SUCCESS) if permission == FULL_ACCESS_PRESET else pack(*WARN)
+                perm_text = f"权限 · {permission_label}"
             perm_w = p.measure("small", 9.8, perm_text)[0]
             perm_x = x + w - 20.0 - perm_w - 14.0
             p.draw.add_rect_filled(
@@ -1769,7 +1924,7 @@ class FrostlineApp:
             )
             p.text("small", 9.8, perm_x + 7.0, y + 56.0, perm_text, perm_color, 0.95)
             content_right = perm_x - 10.0
-            cost = snapshot.get("cost")
+            cost = None if direct else snapshot.get("cost")
             if isinstance(cost, dict):
                 try:
                     amount = float(cost.get("amount"))
@@ -1847,7 +2002,7 @@ class FrostlineApp:
 
         base_top = y + 96.0
         banner_h = 0.0
-        if connected_ui and permission != FULL_ACCESS_PRESET:
+        if connected_ui and not direct and permission != FULL_ACCESS_PRESET:
             banner_h = 72.0
             self._draw_chat_permission_banner(
                 p,
@@ -1866,7 +2021,23 @@ class FrostlineApp:
         view_bottom = helper_y - 8.0
         view_h = max(80.0, view_bottom - view_y)
 
-        if chat_error:
+        if direct:
+            config_error = snapshot.get("config_error")
+            if chat_error:
+                helper, helper_color = chat_error, pack(*ERROR)
+            elif action_error:
+                helper, helper_color = str(action_error), pack(*ERROR)
+            elif not connected:
+                helper, helper_color = "请先到左侧「AI 设置」保存后端的连接配置。", pack(*WARN)
+            elif stream_error:
+                helper, helper_color = str(stream_error), pack(*WARN)
+            elif stop_recent:
+                helper, helper_color = "已请求停止当前 AI 回复…", pack(*WARN)
+            elif running:
+                helper, helper_color = "AI 正在流式回复；可点击「停止」取消。不会操作游戏。", p.text_secondary
+            else:
+                helper, helper_color = "Enter 发送 · 只读对话预览；进度摘要和消息会发送到你选择的 AI 服务", p.text_secondary
+        elif chat_error:
             helper, helper_color = chat_error, pack(*ERROR)
         elif action_error:
             helper, helper_color = str(action_error), pack(*ERROR)
@@ -1926,6 +2097,9 @@ class FrostlineApp:
                     chat_error=chat_error,
                     stream_error=stream_error,
                     running=running,
+                    direct=direct,
+                    provider_label=provider_label,
+                    config_error=snapshot.get("config_error"),
                 )
         finally:
             p.clip_pop()
@@ -1972,7 +2146,11 @@ class FrostlineApp:
         )
 
         if not self.chat_input and (not self.chat_input_active or not chat_ready):
-            if not connected_ui:
+            if direct and not connected_ui:
+                placeholder = "请先在「AI 设置」配置并保存 AI 后端"
+            elif direct:
+                placeholder = "输入消息，和你的 AI 助手只读聊天…"
+            elif not connected_ui:
                 placeholder = "等待 DSH 游戏控制服务…"
             elif permission != FULL_ACCESS_PRESET:
                 placeholder = "允许完全权限后即可输入指令"
@@ -2858,6 +3036,132 @@ class FrostlineApp:
         return p.accent_color
 
     # ------------------------------------------------------------------ theme page
+    def _draw_ai_text_field(
+        self,
+        p: Painter,
+        key: str,
+        value: str,
+        x: float,
+        y: float,
+        w: float,
+        *,
+        password: bool = False,
+        placeholder: str = "",
+    ) -> str:
+        field_h = 38.0
+        hovered = self._hovered(x, y, w, field_h)
+        p.draw.add_rect_filled(ImVec2(x, y), ImVec2(x + w, y + field_h), pack(2, 9, 20, 0.88), 10.0)
+        p.draw.add_rect(ImVec2(x, y), ImVec2(x + w, y + field_h), p.accent_a(0.48 if hovered else 0.26), 10.0, 1.0, 0)
+        if not value and placeholder:
+            p.text("small", 10.4, x + 11.0, y + 10.0, p.fit("small", 10.4, placeholder, w - 22.0), p.text_muted, 0.95, shadow=False)
+        scale = self.dpi_scale
+        font_size = 12.4
+        line_h = p.measure("regular", font_size, "Ag")[1]
+        pad_y = max(0.0, (field_h - line_h) * 0.5)
+        imgui.push_font(self.fonts.get("regular"), font_size * scale * p.font_scale)
+        imgui.push_item_width((w - 20.0) * scale)
+        imgui.push_style_var(imgui.StyleVar_.frame_border_size, 0.0)
+        imgui.push_style_var(imgui.StyleVar_.frame_rounding, 10.0 * scale)
+        imgui.push_style_var(imgui.StyleVar_.frame_padding, ImVec2(10.0 * scale, pad_y * scale))
+        for color in (imgui.Col_.frame_bg, imgui.Col_.frame_bg_hovered, imgui.Col_.frame_bg_active, imgui.Col_.border, imgui.Col_.border_shadow):
+            imgui.push_style_color(color, 0)
+        imgui.push_style_color(imgui.Col_.text, p.text_primary)
+        imgui.push_style_color(imgui.Col_.input_text_cursor, p.accent_color)
+        imgui.push_style_color(imgui.Col_.text_selected_bg, p.accent_a(0.35))
+        try:
+            imgui.set_cursor_pos(ImVec2(x * scale + 10.0 * scale, y * scale + pad_y * scale))
+            flags = int(imgui.InputTextFlags_.password) if password else 0
+            _changed, edited = imgui.input_text("##maa2-ai-" + key, value, flags)
+            return str(edited)
+        finally:
+            imgui.pop_style_color(8)
+            imgui.pop_style_var(3)
+            imgui.pop_item_width()
+            imgui.pop_font()
+
+    def _draw_ai_provider_card(
+        self,
+        p: Painter,
+        key: str,
+        title: str,
+        line1: str,
+        line2: str,
+        x: float,
+        y: float,
+        w: float,
+        selected: bool,
+    ) -> bool:
+        h = 88.0
+        hovered = self._hovered(x, y, w, h)
+        clicked = self._clicked(x, y, w, h)
+        p.draw.add_rect_filled(ImVec2(x, y), ImVec2(x + w, y + h), p.accent_a(0.16 if selected else 0.06 + (0.05 if hovered else 0.0)), 14.0)
+        p.draw.add_rect(ImVec2(x, y), ImVec2(x + w, y + h), p.accent_a(0.62 if selected else 0.25 + (0.18 if hovered else 0.0)), 14.0, 1.4 if selected else 1.0, 0)
+        p.dot(x + 20.0, y + 23.0, 4.0, p.accent_color if selected else p.text_muted)
+        p.text("bold", 14.2, x + 32.0, y + 12.0, title, p.text_white if selected else p.text_primary)
+        p.text("small", 10.2, x + 18.0, y + 38.0, p.fit("small", 10.2, line1, w - 36.0), p.text_secondary, 0.92)
+        p.text("small", 9.6, x + 18.0, y + 59.0, p.fit("small", 9.6, line2, w - 36.0), p.text_muted, 0.9)
+        if selected:
+            p.text("tech", 8.2, x + w - 62.0, y + 15.0, "SELECTED", p.accent_color, 0.9)
+        if hovered:
+            self._hand(True)
+        return clicked
+
+    def _draw_ai_settings_page(self, p: Painter) -> None:
+        x, y, w, h = 252.0, 148.0, 1008.0, 612.0
+        p.panel(x, y, w, h, 18.0, alpha=min(0.62, self.glass * 0.95))
+        p.text("tech", 9.4, x + 30.0, y + 20.0, "AI PROVIDER // BRING YOUR OWN MODEL", p.accent_color, 0.9)
+        p.text("bold", 20.0, x + 30.0, y + 36.0, "选择你的 AI 后端", p.text_white)
+        p.text("small", 10.4, x + 30.0, y + 66.0, "当前预览只开放只读对话，不会调用工具或控制游戏。DSH 不再是必需组件。", p.text_secondary, 0.92)
+        direct_draft = self.ai_draft_provider == PROVIDER_OPENAI_COMPATIBLE
+        if self._draw_ai_provider_card(p, "provider_openai", "OpenAI 兼容 API / 本地模型", "DeepSeek API、OpenAI、OpenRouter、Ollama、LM Studio、vLLM 等", "用户提供 Base URL、模型名和 API Key；本地回环服务可免 Key", x + 24.0, y + 94.0, 464.0, direct_draft):
+            self.ai_draft_provider = PROVIDER_OPENAI_COMPATIBLE
+            self.ai_status = "已选择 OpenAI 兼容草稿；点击下方“保存 AI 配置”后生效。"
+            self.ai_status_kind = "info"
+        if self._draw_ai_provider_card(p, "provider_dsh", "DSH（可选后端）", "保留原有 DSH 专用会话、插件桥和权限流程", "需要本机已安装并运行 DSH，且加载 arknights-progress 插件", x + 520.0, y + 94.0, 464.0, not direct_draft):
+            self.ai_draft_provider = PROVIDER_DSH
+            self.ai_status = "已选择 DSH 可选后端草稿；点击下方“保存 AI 配置”后生效。"
+            self.ai_status_kind = "info"
+
+        active_provider = str(self.ai_config.get("provider") or PROVIDER_OPENAI_COMPATIBLE)
+        active_label = "OpenAI 兼容（直接连接）" if active_provider == PROVIDER_OPENAI_COMPATIBLE else "DSH（可选后端）"
+        p.text("small", 10.0, x + 30.0, y + 198.0, f"当前生效：{active_label}" + (f" · {self.ai_config.get('model', '')}" if active_provider == PROVIDER_OPENAI_COMPATIBLE and self.ai_config.get("model") else ""), p.text_secondary, 0.9)
+        save_clicked = False
+        test_clicked = False
+        if direct_draft:
+            self.ai_draft_base_url = self._draw_ai_text_field(p, "base_url", self.ai_draft_base_url, x + 32.0, y + 244.0, 944.0, placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1")
+            self.ai_draft_model = self._draw_ai_text_field(p, "model", self.ai_draft_model, x + 32.0, y + 310.0, 944.0, placeholder="例如 deepseek-chat、gpt-4.1-mini、llama3.2（以服务商实际模型名为准）")
+            self.ai_api_key_input = self._draw_ai_text_field(p, "api_key", self.ai_api_key_input, x + 32.0, y + 376.0, 944.0, password=True, placeholder="输入 API Key；仅保存到 Windows 凭据管理器，配置文件不保存明文")
+            save_clicked = self._draw_setup_button(p, "save_ai_direct", "保存 AI 配置", x + 32.0, y + 430.0, 184.0, 36.0)
+            test_clicked = self._draw_setup_button(p, "test_ai_direct", "测试连接", x + 228.0, y + 430.0, 154.0, 36.0)
+            p.text("small", 9.4, x + 400.0, y + 441.0, "远程地址必须 HTTPS；http 仅允许本机回环。留空 Key 会沿用该地址已保存的凭据。", p.text_muted, 0.9)
+        else:
+            p.text("bold", 15.0, x + 32.0, y + 242.0, "DSH 模式保持原有授权流程", p.text_white)
+            p.text("small", 11.2, x + 32.0, y + 274.0, "选择后，「指挥」页继续连接 DSH 专用会话。只有用户点击“允许完全权限”后，Agent 才能访问本机命令、ADB 与模拟器。", p.text_secondary, 0.92)
+            p.text("small", 11.2, x + 32.0, y + 300.0, "本应用的直接 AI 模式不使用 DSH 的完全权限；当前仅进行只读对话，不会因为选择了 AI 就获得游戏控制能力。", p.text_secondary, 0.92)
+            save_clicked = self._draw_setup_button(p, "save_ai_dsh", "保存 DSH 选择", x + 32.0, y + 430.0, 184.0, 36.0)
+        if save_clicked:
+            self._save_ai_draft()
+        if test_clicked:
+            self.ai_worker.test_connection()
+            self.ai_status = "已发起连接测试；将请求 Base URL 下的 /models，不会发送聊天消息。"
+            self.ai_status_kind = "info"
+
+        status_y = y + 488.0
+        if self.ai_status:
+            color = pack(*SUCCESS) if self.ai_status_kind == "ok" else pack(*ERROR) if self.ai_status_kind == "error" else p.text_secondary
+            p.wrapped_text("regular", 10.2, x + 32.0, status_y, self.ai_status, color, 0.95, wrap_width=w - 64.0)
+            _, status_h = p.measure_wrapped("regular", 10.2, self.ai_status, w - 64.0)
+            status_y += max(20.0, status_h + 7.0)
+        if direct_draft:
+            test_status = str(self.ai_snapshot.get("test_status") or "idle")
+            test_message = str(self.ai_snapshot.get("test_message") or "")
+            if test_message and test_status in ("ok", "error", "testing"):
+                color = pack(*SUCCESS) if test_status == "ok" else pack(*ERROR) if test_status == "error" else p.text_secondary
+                p.wrapped_text("regular", 10.2, x + 32.0, status_y, "连接测试：" + test_message, color, 0.95, wrap_width=w - 64.0)
+        p.line(x + 30.0, y + h - 78.0, x + w - 30.0, y + h - 78.0, pack(160, 205, 238, 0.12), 1.0)
+        p.text("small", 9.8, x + 32.0, y + h - 62.0, "只读预览：AI 只能聊天，不能调用工具、执行命令、启动游戏或修改文件。消息与进度摘要会发送到你选择的服务。", p.text_muted, 0.92)
+        p.text("small", 9.8, x + 32.0, y + h - 36.0, "API Key 由 Windows 凭据管理器保护，不写入 ai_config.json、日志或快照；重新安装前请在系统中自行撤销旧 Key。", p.text_muted, 0.92)
+
     def _draw_theme_page(self, p: Painter) -> None:
         gx, gy, gw, gh = 252.0, 148.0, 650.0, 330.0
         p.panel(gx, gy, gw, gh, 18.0, alpha=min(0.56, self.glass * 0.9))
@@ -3751,6 +4055,14 @@ def self_test() -> dict[str, Any]:
             "chapters": demo["overview"]["overview"]["total_chapters"],
             "requires_network": False,
             "is_real_progress": False,
+        }
+        result["ai"] = {
+            "providers": ["openai_compatible", "dsh"],
+            "direct_chat": True,
+            "streaming": True,
+            "tools_enabled": False,
+            "game_control_via_direct_ai": False,
+            "key_storage": "Windows Credential Manager (user generic credential)",
         }
         result["ok"] = bool(
             result["theme_assets_present"]

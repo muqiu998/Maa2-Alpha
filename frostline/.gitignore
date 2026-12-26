@@ -6,6 +6,7 @@ __pycache__/
 frostline-launch.log
 ds-chat-bridge.json
 settings.json
+ai_config.json
 config.json
 themes.local.json
 .runtime/

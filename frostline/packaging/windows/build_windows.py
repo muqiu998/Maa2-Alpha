@@ -24,7 +24,7 @@ WORKSPACE = ROOT.parent
 OUT = WORKSPACE / "release" / "out"
 BUILD = OUT / "frostline-installer-build"
 STAGE = BUILD / "payload"
-VERSION = "0.1.0-alpha.1"
+VERSION = "0.2.0-preview.1"
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 EXE_NAME = f"Maa2Frostline-Setup-{VERSION}.exe"
 PAYLOAD_NAME = f"Maa2Frostline-payload-{VERSION}.zip"
@@ -45,7 +45,7 @@ ORIGINAL_ASSETS = [
     "assets/backgrounds/nightfall.jpg",
     "assets/theme_nightfall.png",
 ]
-APP_FILES = ["main.py", "ui.py", "progress.py", "worker.py", "chat_worker.py", "job_library.py", "run_health.py", "data_setup.py", "demo_data.py", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "config.example.json"]
+APP_FILES = ["main.py", "ui.py", "progress.py", "worker.py", "chat_worker.py", "ai_settings.py", "ai_worker.py", "job_library.py", "run_health.py", "data_setup.py", "demo_data.py", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "config.example.json"]
 
 
 def sha256(path: Path) -> str:
@@ -113,7 +113,7 @@ def main() -> int:
             "installerBytes": final_exe.stat().st_size,
             "installerSha256": sha256(final_exe),
             "includeAssets": ORIGINAL_ASSETS,
-            "excludedFromStaging": ["settings.json", "config.json", "themes.local.json", "themes.local metadata", "logs", "ds-chat-bridge.json", "official/local themes", "runtime/game data", "developer credentials"],
+            "excludedFromStaging": ["settings.json", "ai_config.json", "config.json", "themes.local.json", "themes.local metadata", "logs", "ds-chat-bridge.json", "Windows credential-store secrets", "official/local themes", "runtime/game data", "developer credentials"],
         }
         (OUT / "frostline-installer-build-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -152,8 +152,8 @@ def main() -> int:
     shutil.copytree(dist_info / "licenses", licenses / f"imgui-bundle-{version('imgui-bundle')}-licenses")
     shutil.copytree(HERE / "licenses", licenses / "runtime-third-party")
     (licenses / "README-runtime-notices.txt").write_text(
-        "Maa2 Frostline 0.1.0-alpha.1 bundled runtime notices\r\n"
-        "====================================================\r\n"
+        "Maa2 Frostline 0.2.0-preview.1 bundled runtime notices\r\n"
+        "=====================================================\r\n"
         "Python 3.12.3: Python-3.12.3-LICENSE.txt covers CPython and includes terms for bundled libffi, bzip2 and other components.\r\n"
         "OpenSSL 3.0.13 (libcrypto-3.dll, libssl-3.dll): runtime-third-party/OpenSSL-LICENSE-Apache-2.0.txt (Apache License 2.0).\r\n"
         "XZ Utils (statically linked in _lzma.pyd): runtime-third-party/XZ-Utils-COPYING.txt and COPYING-0BSD.txt.\r\n"

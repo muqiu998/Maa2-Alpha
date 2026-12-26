@@ -1,0 +1,452 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import ai_settings  # noqa: E402
+from ai_worker import DirectAIWorker  # noqa: E402
+
+SECRET = "test-secret-1234567890"
+
+
+def _wait(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(0.02)
+    raise AssertionError(f"condition not met; last={last!r}")
+
+
+class _MockHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _json(self, code, payload):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        self.server.requests.append({"method": "GET", "path": self.path, "headers": dict(self.headers)})
+        if self.path == "/v1/models":
+            if self.headers.get("Authorization") != "Bearer " + SECRET:
+                self._json(401, {"error": {"message": "bad key " + SECRET}})
+                return
+            self._json(200, {"object": "list", "data": [{"id": "mock-fast"}, {"id": "mock-think"}]})
+        elif self.path == "/redirect/v1/models":
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+            self.end_headers()
+        else:
+            self._json(404, {"error": {"message": "not found"}})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        payload = json.loads(raw.decode("utf-8"))
+        self.server.requests.append({"method": "POST", "path": self.path, "headers": dict(self.headers), "payload": payload})
+        if self.path != "/v1/chat/completions":
+            self._json(404, {"error": {"message": "not found"}})
+            return
+        model = payload.get("model")
+        if model == "bad-auth":
+            self._json(401, {"error": {"message": "Invalid API key: " + SECRET}})
+            return
+        if model == "bad-json":
+            self._json(200, {"choices": [{"message": {"role": "assistant", "content": "non-stream fallback reply"}}], "usage": {"total_tokens": 12}})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.end_headers()
+        try:
+            if model == "slow":
+                self.wfile.write("data: {\"choices\":[{\"delta\":{\"content\":\"第一段\"}}]}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                for _ in range(150):
+                    if self.server.stop_slow.is_set():
+                        break
+                    time.sleep(0.02)
+                    self.wfile.write(b": keep-alive\n\n")
+                    self.wfile.flush()
+                return
+            chunks = ["你好，", "我是", "测试助手。"]
+            for piece in chunks:
+                event = {"choices": [{"delta": {"content": piece}}]}
+                self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+                time.sleep(0.015)
+            self.wfile.write(b": keepalive\n\n")
+            self.wfile.write(("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}}) + "\n\n").encode("utf-8"))
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+
+class _Server:
+    def __enter__(self):
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _MockHandler)
+        self.httpd.requests = []
+        self.httpd.stop_slow = threading.Event()
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}/v1"
+        return self
+
+    def __exit__(self, *exc):
+        self.httpd.stop_slow.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=3)
+
+
+class AISettingsTests(unittest.TestCase):
+    def test_url_normalization_and_transport_safety(self):
+        self.assertEqual(ai_settings.normalize_base_url(" HTTPS://API.Example.com:443/v1/ "), "https://api.example.com:443/v1")
+        self.assertEqual(ai_settings.normalize_base_url("http://127.0.0.1:11434/v1/"), "http://127.0.0.1:11434/v1")
+        self.assertEqual(ai_settings.normalize_base_url("http://localhost:8080"), "http://localhost:8080")
+        self.assertEqual(ai_settings.normalize_base_url("http://[::1]:8080/v1"), "http://[::1]:8080/v1")
+        for value in ("", "ftp://example.com", "http://api.example.com/v1", "https://user:pass@example.com/v1", "https://example.com/v1?key=x", "https://example.com/v1#x", "not a url"):
+            with self.subTest(value=value), self.assertRaises(ai_settings.AIConfigError):
+                ai_settings.normalize_base_url(value)
+
+    def test_secret_is_never_written_to_config_file_or_loaded_as_plaintext(self):
+        store = ai_settings.MemorySecretStore()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ai_config.json"
+            saved = ai_settings.save_ai_config(path, provider="openai_compatible", base_url="http://127.0.0.1:1234/v1/", model=" local-model ", api_key=SECRET, store=store)
+            self.assertEqual(saved["base_url"], "http://127.0.0.1:1234/v1")
+            self.assertEqual(saved["model"], "local-model")
+            raw = path.read_text(encoding="utf-8")
+            self.assertNotIn(SECRET, raw)
+            self.assertNotIn("api_key", json.loads(raw))
+            loaded, error = ai_settings.load_ai_config(path)
+            self.assertIsNone(error)
+            self.assertEqual(loaded, saved)
+            self.assertEqual(store.get_secret(saved["credential_target"]), SECRET)
+            self.assertEqual(list(Path(temp).glob("*.tmp")), [])
+            # Blank key keeps the OS-stored secret for the same endpoint.
+            again = ai_settings.save_ai_config(path, provider="openai_compatible", base_url=saved["base_url"], model="second-model", api_key="", store=store)
+            self.assertEqual(again["credential_target"], saved["credential_target"])
+            self.assertEqual(store.get_secret(again["credential_target"]), SECRET)
+
+    def test_remote_requires_key_and_invalid_input_does_not_write(self):
+        store = ai_settings.MemorySecretStore()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ai_config.json"
+            with self.assertRaisesRegex(ai_settings.AIConfigError, "API Key"):
+                ai_settings.save_ai_config(path, provider="openai_compatible", base_url="https://api.example.com/v1", model="m", api_key="", store=store)
+            self.assertFalse(path.exists())
+            with self.assertRaisesRegex(ai_settings.AIConfigError, "模型"):
+                ai_settings.save_ai_config(path, provider="openai_compatible", base_url="https://api.example.com/v1", model="", api_key=SECRET, store=store)
+            self.assertFalse(path.exists())
+            with self.assertRaisesRegex(ai_settings.AIConfigError, "控制字符"):
+                ai_settings.save_ai_config(path, provider="openai_compatible", base_url="https://api.example.com/v1", model="m", api_key="bad\nheader", store=store)
+            self.assertFalse(path.exists())
+            # Local compatibility servers may intentionally run without auth.
+            local = ai_settings.save_ai_config(path, provider="openai_compatible", base_url="http://127.0.0.1:11434/v1", model="llama", api_key="", store=store)
+            self.assertEqual(local["provider"], "openai_compatible")
+            # DSH stays selectable and requires no direct-provider key.
+            dsh = ai_settings.save_ai_config(path, provider="dsh", base_url="", model="", api_key="", store=store)
+            self.assertEqual(dsh["provider"], "dsh")
+            self.assertEqual(ai_settings.load_ai_config(path)[0]["provider"], "dsh")
+
+    def test_corrupt_config_is_reported_and_defaults_to_unconfigured(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ai_config.json"
+            path.write_text("{not-json", encoding="utf-8")
+            config, error = ai_settings.load_ai_config(path)
+            self.assertIsNotNone(error)
+            self.assertEqual(config["provider"], "openai_compatible")
+            self.assertEqual(config["base_url"], "")
+            default, error = ai_settings.load_ai_config(Path(temp) / "missing.json")
+            self.assertIsNone(error)
+            self.assertEqual(default["model"], "")
+
+    @unittest.skipUnless(os.name == "nt", "Windows Credential Manager integration")
+    def test_windows_credential_store_round_trip_for_temporary_target(self):
+        store = ai_settings.WindowsCredentialStore()
+        target = "Maa2Alpha.AI.test-" + uuid.uuid4().hex
+        try:
+            self.assertIsNone(store.get_secret(target))
+            store.set_secret(target, "secret-round-trip-中文")
+            self.assertEqual(store.get_secret(target), "secret-round-trip-中文")
+            self.assertTrue(store.delete_secret(target))
+            self.assertIsNone(store.get_secret(target))
+            self.assertFalse(store.delete_secret(target))
+        finally:
+            try:
+                store.delete_secret(target)
+            except Exception:
+                pass
+
+
+class AIWorkerTests(unittest.TestCase):
+    def _config(self, base, model="mock-fast", key=SECRET):
+        store = ai_settings.MemorySecretStore()
+        with tempfile.TemporaryDirectory() as temp:
+            saved = ai_settings.save_ai_config(Path(temp) / "ai_config.json", provider="openai_compatible", base_url=base, model=model, api_key=key, store=store)
+        return saved, store
+
+    def test_streaming_chat_uses_configured_endpoint_and_keeps_secret_out_of_messages(self):
+        with _Server() as server:
+            config, store = self._config(server.base)
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.set_context("原创演示：虚构极光航线 15/17。")
+            worker.start()
+            try:
+                state = worker.get()[0]
+                self.assertTrue(state["connected"])
+                self.assertEqual(state["provider_label"], "OpenAI 兼容")
+                self.assertFalse(state["capabilities"]["tools"])
+                self.assertFalse(state["capabilities"]["game_control"])
+                worker.send("请总结当前进度")
+                done = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                error = worker.get()[1]
+                self.assertIsNone(error)
+                self.assertEqual(done["messages"][0], {"role": "user", "text": "请总结当前进度", "pending": False})
+                self.assertEqual(done["messages"][1]["text"], "你好，我是测试助手。")
+                self.assertIsNone(done["stream_error"])
+                self.assertEqual(done["usage"]["total_tokens"], 12)
+                self.assertEqual(done["context"], {"usedTokens": 12})
+                request = next(item for item in server.httpd.requests if item["method"] == "POST")
+                self.assertEqual(request["path"], "/v1/chat/completions")
+                self.assertEqual(request["headers"]["Authorization"], "Bearer " + SECRET)
+                self.assertTrue(request["payload"]["stream"])
+                self.assertEqual(request["payload"]["model"], "mock-fast")
+                self.assertEqual(request["payload"]["messages"][0]["role"], "system")
+                self.assertIn("只读", request["payload"]["messages"][0]["content"])
+                self.assertIn("原创演示", request["payload"]["messages"][0]["content"])
+                self.assertEqual(request["payload"]["messages"][-1], {"role": "user", "content": "请总结当前进度"})
+                self.assertNotIn(SECRET, json.dumps(done, ensure_ascii=False))
+                self.assertNotIn("Authorization", json.dumps(done))
+                # Second turn includes prior assistant/user history.
+                worker.send("继续")
+                _wait(lambda: (lambda s: s if len(s["messages"]) == 4 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                self.assertEqual(len(posts[-1]["payload"]["messages"]), 4)
+                worker.new_session()
+                cleared = _wait(lambda: (lambda s: s if not s["messages"] and not s["running"] else None)(worker.get()[0]))
+                self.assertEqual(cleared["messages"], [])
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+                self.assertFalse(worker.is_alive())
+
+    def test_connection_test_uses_models_endpoint(self):
+        with _Server() as server:
+            config, store = self._config(server.base)
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.start()
+            try:
+                worker.test_connection()
+                state = _wait(lambda: (lambda s: s if s["test_status"] == "ok" else None)(worker.get()[0]))
+                self.assertIn("2 个模型", state["test_message"])
+                request = next(item for item in server.httpd.requests if item["method"] == "GET")
+                self.assertEqual(request["path"], "/v1/models")
+                self.assertEqual(request["headers"]["Authorization"], "Bearer " + SECRET)
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_auth_error_is_actionable_and_redacts_key(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="bad-auth")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.start()
+            try:
+                worker.send("hello")
+                state = _wait(lambda: (lambda s: s if s["stream_error"] and not s["running"] else None)(worker.get()[0]))
+                self.assertIn("认证失败", state["stream_error"])
+                self.assertIn("HTTP 401", state["stream_error"])
+                self.assertNotIn(SECRET, state["stream_error"])
+                self.assertEqual(len(state["messages"]), 1)
+                self.assertEqual(state["messages"][0]["role"], "user")
+                self.assertNotIn(SECRET, json.dumps(state, ensure_ascii=False))
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_non_stream_json_fallback_is_supported(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="bad-json")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.start()
+            try:
+                worker.send("reply without sse")
+                state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                self.assertEqual(state["messages"][-1]["text"], "non-stream fallback reply")
+                self.assertIsNone(state["stream_error"])
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_stop_keeps_partial_reply_and_clears_running(self):
+        with _Server() as server:
+            config, store = self._config(server.base, model="slow")
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.start()
+            try:
+                worker.send("长回答测试")
+                partial = _wait(lambda: (lambda s: s if s["running"] and s["messages"] and "第一段" in s["messages"][-1].get("text", "") else None)(worker.get()[0]))
+                self.assertTrue(partial["messages"][-1]["pending"])
+                worker.stop_agent()
+                stopped = _wait(lambda: (lambda s: s if not s["running"] else None)(worker.get()[0]))
+                self.assertIn("第一段", stopped["messages"][-1]["text"])
+                self.assertIn("已停止生成", stopped["messages"][-1]["text"])
+                self.assertFalse(stopped["messages"][-1]["pending"])
+                self.assertEqual(stopped["stream_error"], "已停止生成。")
+            finally:
+                server.httpd.stop_slow.set()
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_unconfigured_worker_rejects_send_without_network(self):
+        worker = DirectAIWorker(ai_settings.default_ai_config(), ai_settings.MemorySecretStore(), interval=0.02)
+        worker.start()
+        try:
+            worker.send("hello")
+            state = _wait(lambda: (lambda s: s if s["action_error"] else None)(worker.get()[0]))
+            self.assertFalse(state["connected"])
+            self.assertIn("AI 设置", state["action_error"])
+            self.assertEqual(state["messages"], [])
+        finally:
+            worker.stop()
+            worker.join(timeout=4.0)
+
+    def test_redirect_is_not_followed_and_reason_is_sanitized(self):
+        with _Server() as server:
+            config, store = self._config(server.base.replace("/v1", "/redirect/v1"))
+            worker = DirectAIWorker(config, store, interval=0.02)
+            worker.start()
+            try:
+                worker.test_connection()
+                state = _wait(lambda: (lambda s: s if s["test_status"] in ("ok", "error") else None)(worker.get()[0]))
+                self.assertEqual(state["test_status"], "error")
+                self.assertIn("HTTP 302", state["test_message"])
+                self.assertIn("凭据", state["test_message"])
+                self.assertNotIn(SECRET, state["test_message"])
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+
+class AIAppIntegrationTests(unittest.TestCase):
+    def test_direct_mode_context_labels_demo_and_real_progress(self):
+        import main
+        from demo_data import build_demo_snapshot
+
+        app = object.__new__(main.FrostlineApp)
+        app.ai_config = {"provider": "openai_compatible"}
+        self.assertTrue(app._is_direct_ai_active())
+        app.ai_config = {"provider": "dsh"}
+        self.assertFalse(app._is_direct_ai_active())
+        app.ai_config = {"provider": "openai_compatible"}
+        app.snapshot = build_demo_snapshot()
+        demo_text = app._ai_context_text()
+        self.assertIn("原创虚构演示", demo_text)
+        self.assertIn("极光航线", demo_text)
+        self.assertIn("15 / 17", demo_text)
+        self.assertIn("不是用户真实进度", demo_text)
+        real_state = {
+            "generated_at": "2026-01-01T00:00:00Z",
+            "overview": {"total_chapters": 2, "total_entries": 8, "run_count": 3},
+            "chapter": {"key": "fixture", "title": "测试进度", "prefix": "T", "current_chapter_key": "fixture", "cleared_entries": 3, "entry_count": 5, "node_count": 4, "current": {"code": "T-04", "name": "测试关卡", "mode": "normal", "cleared": False, "attempt_status": "failed"}},
+        }
+        app.snapshot = {"source_mode": "real", "overview": real_state, "chapter": real_state}
+        real_text = app._ai_context_text()
+        self.assertIn("真实进度", real_text)
+        self.assertIn("测试进度", real_text)
+        self.assertIn("3 / 5", real_text)
+        self.assertIn("失败", real_text)
+        self.assertNotIn("原创虚构演示", real_text)
+        self.assertNotIn("Authorization", real_text)
+
+    def test_save_draft_updates_worker_without_persisting_plaintext_key(self):
+        import main
+
+        class _Worker:
+            def __init__(self):
+                self.configs = []
+
+            def update_config(self, config):
+                self.configs.append(dict(config))
+
+        app = object.__new__(main.FrostlineApp)
+        app.ai_secret_store = ai_settings.MemorySecretStore()
+        app.ai_draft_provider = "openai_compatible"
+        app.ai_draft_base_url = "http://127.0.0.1:1234/v1"
+        app.ai_draft_model = "mock-model"
+        app.ai_api_key_input = SECRET
+        app.ai_worker = _Worker()
+        app.ai_config = ai_settings.default_ai_config()
+        app.ai_status = ""
+        app.ai_status_kind = ""
+        app.chat_snapshot = {"old": True}
+        app.chat_error = "old"
+        app.chat_input_active = True
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ai_config.json"
+            with patch.object(main, "AI_CONFIG_PATH", path):
+                app._save_ai_draft()
+            raw = path.read_text(encoding="utf-8")
+        self.assertEqual(app.ai_status_kind, "ok")
+        self.assertIn("Windows 凭据管理器", app.ai_status)
+        self.assertEqual(app.ai_api_key_input, "")
+        self.assertEqual(app.ai_config["model"], "mock-model")
+        self.assertNotIn(SECRET, raw)
+        self.assertNotIn(SECRET, str(app.ai_worker.configs))
+        self.assertEqual(len(app.ai_worker.configs), 1)
+        self.assertTrue(app.ai_worker.configs[0]["credential_target"])
+        self.assertEqual(app.ai_secret_store.get_secret(app.ai_worker.configs[0]["credential_target"]), SECRET)
+        self.assertIsNone(app.chat_snapshot)
+        self.assertFalse(app.chat_input_active)
+
+    def test_failed_save_keeps_previous_backend_active(self):
+        import main
+
+        class _Worker:
+            def __init__(self):
+                self.calls = 0
+
+            def update_config(self, config):
+                self.calls += 1
+
+        app = object.__new__(main.FrostlineApp)
+        app.ai_secret_store = ai_settings.MemorySecretStore()
+        app.ai_draft_provider = "openai_compatible"
+        app.ai_draft_base_url = "http://remote.example.com/v1"
+        app.ai_draft_model = "model"
+        app.ai_api_key_input = SECRET
+        app.ai_worker = _Worker()
+        app.ai_config = {"provider": "dsh", "base_url": "", "model": "", "credential_target": ""}
+        app.ai_status = ""
+        app.ai_status_kind = ""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ai_config.json"
+            with patch.object(main, "AI_CONFIG_PATH", path):
+                app._save_ai_draft()
+            self.assertFalse(path.exists())
+        self.assertEqual(app.ai_status_kind, "error")
+        self.assertIn("HTTPS", app.ai_status)
+        self.assertNotIn(SECRET, app.ai_status)
+        self.assertEqual(app.ai_config["provider"], "dsh")
+        self.assertEqual(app.ai_worker.calls, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
