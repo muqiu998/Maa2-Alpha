@@ -1,6 +1,6 @@
 # Frostline Windows offline installer builder
 
-This directory builds `Maa2Frostline-Setup-0.2.0-preview.3.exe`, a self-contained **Frostline desktop viewer** installer. It is an unsigned technical-preview build, not yet an approved public release.
+This directory builds `Maa2Frostline-Setup-0.2.0-preview.4.exe`, a self-contained **Frostline desktop viewer** installer. It is an unsigned technical-preview build, not yet an approved public release.
 
 ## Scope
 
@@ -24,8 +24,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\buil
 
 Artifacts:
 
-- `Maa2Frostline-Setup-0.2.0-preview.3.exe` — WinForms setup with embedded payload, Start Menu shortcut and per-user uninstall registration; when copied as `Uninstall.exe` it removes its own install directory and shortcuts.
-- `Maa2Frostline-payload-0.2.0-preview.3.zip` — deterministic staging archive.
+- `Maa2Frostline-Setup-0.2.0-preview.4.exe` — WinForms setup with embedded payload, Start Menu shortcut and per-user uninstall registration; when copied as `Uninstall.exe` it removes its own install directory and shortcuts.
+- `Maa2Frostline-payload-0.2.0-preview.4.zip` — deterministic staging archive.
 - `frostline-installer-build-report.json` — sizes, exact component versions and SHA-256 values for this build.
 
 Build outputs are not bit-for-bit reproducible across compilers/timestamps; the report records the exact tested hashes.

@@ -28,9 +28,11 @@ def _error(code: str, message: str) -> dict[str, Any]:
 
 class MaaAgentBackend:
     def __init__(self, root: Path | None, python: Path | None, runtime_dir: Path | None, *, runner: Callable[[list[str], float], dict[str, Any]] | None = None):
-        self.root = root
-        self.python = python
-        self.runtime_dir = runtime_dir
+        # Normalize Windows short (RUNNER~1) and long temp paths consistently so
+        # containment checks and the launched job path refer to the same file.
+        self.root = root.resolve() if root is not None else None
+        self.python = python.resolve() if python is not None else None
+        self.runtime_dir = runtime_dir.resolve() if runtime_dir is not None else None
         self._runner = runner
 
     @property

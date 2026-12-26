@@ -74,7 +74,7 @@ namespace Maa2.Frostline.Setup
     internal static class InstallerCore
     {
         public const string Product = "Maa2 Frostline";
-        public const string Version = "0.2.0-preview.3";
+        public const string Version = "0.2.0-preview.4";
         private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Maa2Frostline";
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
