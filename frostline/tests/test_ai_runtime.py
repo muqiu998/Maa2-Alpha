@@ -529,8 +529,11 @@ class AIWorkerTests(unittest.TestCase):
             (Path(temp) / "demo-job.json").write_text("{}", encoding="utf-8")
             calls = []
             backend = self._maa_backend(temp, calls)
+            from audit_log import AuditLog
+
+            audit = AuditLog(Path(temp) / "ai_audit.jsonl")
             config, store = self._config(server.base, model="tool-maa-start")
-            worker = DirectAIWorker(config, store, interval=0.02, backend=backend, approval_timeout=10.0)
+            worker = DirectAIWorker(config, store, interval=0.02, backend=backend, approval_timeout=10.0, audit_log=audit)
             worker.set_progress_snapshot(build_demo_snapshot())
             worker.start()
             try:
@@ -559,6 +562,16 @@ class AIWorkerTests(unittest.TestCase):
                 self.assertTrue(tool_result["ok"])
                 self.assertEqual(tool_result["started_via"], "maa_start_copilot_after_user_approval")
                 self.assertNotIn("C:/private", json.dumps(tool_result))
+                events = audit.read()
+                self.assertEqual([item["event"] for item in events], ["approval_requested", "approval_resolved", "tool_call"])
+                self.assertEqual(events[1]["decision"], "approved")
+                self.assertEqual(events[2]["tool"], "maa_start_copilot")
+                self.assertEqual(events[2]["approval"], "approved")
+                self.assertEqual(events[2]["scope"], "control")
+                audit_raw = (Path(temp) / "ai_audit.jsonl").read_text(encoding="utf-8")
+                self.assertNotIn(SECRET, audit_raw)
+                self.assertNotIn("AUR-EX-01", audit_raw)
+                self.assertNotIn("请开始演示关卡", audit_raw)
             finally:
                 worker.stop()
                 worker.join(timeout=4.0)

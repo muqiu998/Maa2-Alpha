@@ -7,6 +7,8 @@ frostline-launch.log
 ds-chat-bridge.json
 settings.json
 ai_config.json
+ai_audit.jsonl
+ai_audit.jsonl.1
 config.json
 themes.local.json
 .runtime/
