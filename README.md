@@ -1,12 +1,12 @@
 # Maa2 Alpha
 
-Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制的社区开源实验项目。本仓库当前为 **v0.2.0-preview.11「自包含 Maa-Agent 运行时 + 人工批准门禁」未签名预发布**，包含三个相对独立的组件：
+Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制的社区开源实验项目。本仓库当前为 **v0.2.0-preview.12「自包含 Maa-Agent 运行时 + 人工批准门禁」未签名预发布**，包含三个相对独立的组件：
 
 | 目录 | 组件 | 作用 |
 | --- | --- | --- |
 | [`frostline/`](frostline/) | Maa2 / Frostline 桌面应用 | 原创夜航主题、进度总览、本地数据接入与 **自选 AI 后端的只读聊天预览**；Windows 自包含安装器由此组件构建 |
 | [`arknights-progress/`](arknights-progress/) | DSH 进度面板插件（可选集成） | 读取本机 MAA 运行记录，在 DeepSeek Harness 中展示关卡进度，并为原有可选的 DSH 聊天模式提供桥；不再是直接 AI 模式的前提 |
-| [`maa-agent/`](maa-agent/) | Maa-Agent 游戏控制工作区 | 面向受监督游戏操作的 Agent 工作区与脚本；v0.2.0-preview.11 安装器捆绑其源码与可移植 Python 依赖（MaaFw/MAAgentBinary/NumPy/Pillow/StrEnum），仍不含官方 MAA/maa-cli、Core 资源、模拟器或用户凭据。直接 AI 的开始工具必须逐次人工批准，未授权不会执行。 |
+| [`maa-agent/`](maa-agent/) | Maa-Agent 游戏控制工作区 | 面向受监督游戏操作的 Agent 工作区与脚本；v0.2.0-preview.12 安装器捆绑其源码与可移植 Python 依赖（MaaFw/MAAgentBinary/NumPy/Pillow/StrEnum），仍不含官方 MAA/maa-cli、Core 资源、模拟器或用户凭据。直接 AI 的开始工具必须逐次人工批准，未授权不会执行。 |
 
 ## Alpha 状态与重要说明
 
@@ -21,7 +21,7 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 
 预发布资产由本仓库的 **Releases** 页面提供：
 
-1. 下载 `Maa2Frostline-Setup-0.2.0-preview.11.exe`。它是自包含的 Windows 安装器，内嵌本地 Python 运行时、`imgui-bundle`、Frostline 源码、自选 AI 提供方、安全凭据与工具模块、可移植 Maa-Agent 及依赖、内置原创演示数据及许可证；约 163 MB，不随包附带 API Key、运行记录或用户配置。官方 MAA/maa-cli、Core 资源、模拟器和 ADB 需用户已有。
+1. 下载 `Maa2Frostline-Setup-0.2.0-preview.12.exe`。它是自包含的 Windows 安装器，内嵌本地 Python 运行时、`imgui-bundle`、Frostline 源码、自选 AI 提供方、安全凭据与工具模块、可移植 Maa-Agent 及依赖、内置原创演示数据及许可证；约 163 MB，不随包附带 API Key、运行记录或用户配置。官方 MAA/maa-cli、Core 资源、模拟器和 ADB 需用户已有。
 2. 可选：下载同页的 `SHA256SUMS.txt` 并核对安装器 SHA-256。
 3. 在资源管理器中双击安装器。未签名提示是否继续由你决定；请只运行你信任来源的文件。
 4. 正常情况可选择安装目录并完成安装。若当前未签名程序被系统拒绝写入默认用户目录，安装器会探测可写性，自动改用安装器旁的 `Maa2FrostlineInstalled` 并启用 **Portable install**（不创建开始菜单或 HKCU 卸载项）。
@@ -33,7 +33,7 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 - 安装器与启动器未做 Authenticode 签名，无公开时间戳。校验和只用于确认文件完整性，不代表 Windows 信任签名。
 - 在做出正式稳定发布声明前，仍需最终第三方通知、SBOM 与法务复核。
 
-### 在应用内选择自己的 AI（0.2.0-preview.11）
+### 在应用内选择自己的 AI（0.2.0-preview.12）
 
 安装并打开后，左侧选择 **「AI 设置」**：
 

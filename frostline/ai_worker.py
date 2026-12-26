@@ -35,6 +35,9 @@ from readonly_tools import ReadOnlyToolRegistry, sanitize_progress_snapshot
 MAX_USER_MESSAGE_CHARS = 16000
 MAX_TOOL_ROUNDS = 6
 MAX_TOOL_CALLS_PER_TURN = 12
+# Mirrors maa_agent.runner: queued/starting/running are active; these stop the
+# executor (even if the game result still needs separate verification).
+MAA_TERMINAL_EXECUTORS = frozenset({"completed", "failed", "cancelled", "canceled", "timed_out", "error", "finished", "exited"})
 MAX_HISTORY_MESSAGES = 20
 MAX_CONTEXT_CHARS = 6000
 DIRECT_PERMISSION = "direct-readonly"
@@ -774,7 +777,7 @@ class DirectAIWorker(threading.Thread):
                         if name == "maa_poll_run" and result.get("ok"):
                             with self._lock:
                                 same_active = bool(self._active_run_id and self._active_run_id == result.get("run_id"))
-                                terminal = str(result.get("executor") or "").lower() in {"completed", "cancelled", "canceled", "failed", "error", "finished", "exited"}
+                                terminal = str(result.get("executor") or "").lower() in MAA_TERMINAL_EXECUTORS
                                 if same_active and terminal:
                                     self._active_run_id = None
                     elif name == "maa_start_copilot":

@@ -12,7 +12,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ai_settings  # noqa: E402
-from ai_worker import DirectAIWorker, MAX_TOOL_ROUNDS  # noqa: E402
+from ai_worker import DirectAIWorker, MAA_TERMINAL_EXECUTORS, MAX_TOOL_ROUNDS  # noqa: E402
 from demo_data import build_demo_snapshot  # noqa: E402
 from maa_control import MaaAgentBackend  # noqa: E402
 
@@ -727,6 +727,16 @@ class AIWorkerTests(unittest.TestCase):
             finally:
                 worker.stop()
                 worker.join(timeout=4.0)
+
+    def test_tracked_run_release_vocabulary_matches_real_maa_agent_executor_states(self):
+        # Values taken from maa_agent.runner: terminal states stop the executor.
+        for state in ("completed", "failed", "cancelled", "timed_out", "error"):
+            self.assertIn(state, MAA_TERMINAL_EXECUTORS)
+        # Active states must never release the duplicate-start guard.
+        for state in ("queued", "starting", "running", "retrying_after_leak", "unknown", ""):
+            self.assertNotIn(state, MAA_TERMINAL_EXECUTORS)
+        # Timed out is terminal for executor tracking, but game result can still
+        # be unknown; cancellation notice therefore never equates stop with retreat.
 
     def test_safe_status_poll_cancel_tools_work_without_approval(self):
         from maa_control import MaaControlTools
