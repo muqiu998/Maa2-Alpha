@@ -34,6 +34,7 @@ from ai_settings import (
     save_ai_config,
 )
 from ai_worker import DirectAIWorker
+from maa_control import MaaAgentBackend
 from chat_worker import FrostlineChatWorker
 from data_setup import pick_folder, pick_json_file, save_selection
 from demo_data import DEMO_NOTICE, build_demo_snapshot
@@ -52,7 +53,7 @@ CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.2.0-preview.2"
+VERSION = "0.2.0-preview.3"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {
@@ -523,7 +524,7 @@ class FrostlineApp:
         self.ai_status = self.ai_config_error or ""
         self.ai_status_kind = "error" if self.ai_config_error else "info"
         self.ai_snapshot: dict[str, Any] = {}
-        self.ai_worker = DirectAIWorker(loaded_ai, self.ai_secret_store)
+        self.ai_worker = DirectAIWorker(loaded_ai, self.ai_secret_store, backend=MaaAgentBackend.discover(ROOT))
         self.ai_worker.start()
         self.themes = discover_themes()
         if not self.themes:
@@ -1339,7 +1340,7 @@ class FrostlineApp:
         is_demo = self._is_demo_snapshot()
         direct_ai = self._is_direct_ai_active()
         if page["id"] == "command" and direct_ai:
-            subtitle = "使用你选择的 AI 后端 · 可调用只读进度工具；不能写文件、执行命令或操作游戏"
+            subtitle = "使用你选择的 AI 后端 · 只读进度查询自动执行；启动 Maa-Agent 必须由你在确认卡中逐次批准"
         elif page["id"] == "ai":
             subtitle = "OpenAI 兼容 API / 本地模型，或可选 DSH 后端；密钥不写入普通配置文件"
         if is_demo:
@@ -1570,6 +1571,28 @@ class FrostlineApp:
         self.chat_focus_requested = True
         self.chat_follow = True
 
+    def _draw_direct_approval_banner(self, p: Painter, x: float, y: float, w: float, h: float, approval: dict[str, Any]) -> None:
+        p.draw.add_rect_filled(ImVec2(x, y), ImVec2(x + w, y + h), pack(72, 48, 20, 0.62), 12.0)
+        p.draw.add_rect(ImVec2(x, y), ImVec2(x + w, y + h), pack(255, 202, 114, 0.55), 12.0, 1.3, 0)
+        p.text("bold", 13.2, x + 14.0, y + 8.0, str(approval.get("title") or "批准高风险操作？"), pack(*WARN))
+        p.text("small", 10.3, x + 14.0, y + 29.0, p.fit("small", 10.3, str(approval.get("summary") or ""), w - 28.0), p.text_white, 0.96)
+        details = approval.get("details") or []
+        line_y = y + 48.0
+        for detail in list(details)[:4]:
+            p.text("small", 9.5, x + 14.0, line_y, p.fit("small", 9.5, str(detail), w - 28.0), p.text_secondary, 0.94)
+            line_y += 16.0
+        remaining = int(approval.get("remaining_seconds") or 0)
+        p.text("small", 9.4, x + 14.0, y + h - 32.0, f"仅本次有效 · 剩余约 {remaining} 秒 · 模型不能替您批准", pack(*WARN), 0.95)
+        request_id = str(approval.get("id") or "")
+        reject_x, approve_x, bw, bh = x + w - 286.0, x + w - 152.0, 136.0, 32.0
+        by = y + h - 41.0
+        if self._draw_setup_button(p, "reject_approval", "拒绝", reject_x, by, bw, bh):
+            self.ai_worker.resolve_approval(request_id, False)
+            self._hand(True)
+        if self._draw_setup_button(p, "approve_approval", "批准本次执行", approve_x, by, bw + 2.0, bh):
+            self.ai_worker.resolve_approval(request_id, True)
+            self._hand(True)
+
     def _draw_chat_permission_banner(
         self,
         p: Painter,
@@ -1664,7 +1687,7 @@ class FrostlineApp:
             body = "回复会逐字显示在这里；可随时点击右上角停止。"
         elif direct:
             title = "与你的 AI 助手开始只读对话"
-            body = f"当前后端：{provider_label}。AI 可按需调用内置只读进度工具；不会执行命令、修改文件、启动游戏或消耗资源。消息、工具查询与进度摘要会发送到你选择的 AI 服务。"
+            body = f"当前后端：{provider_label}。只读进度工具会自动执行；Maa-Agent 启动等敏感工具必须由您点击批准，拒绝或超时不会执行。消息、工具查询与结果会发送到您选择的 AI 服务。"
         elif chat_error:
             title = "等待 DSH 游戏控制服务"
             body = f"{chat_error}\n请先启动 DSH，并加载「明日方舟进度」插件。"
@@ -1772,9 +1795,10 @@ class FrostlineApp:
 
         if direct:
             p.text("tech", 9.6, x + 20.0, y + 14.0, "MAA2 // BRING YOUR OWN AI", p.text_secondary, 0.85)
-            p.text("bold", 20.0, x + 20.0, y + 28.0, "AI 助手 · 只读工具", p.text_white)
+            p.text("bold", 20.0, x + 20.0, y + 28.0, "AI 助手 · 只读查询与人工批准", p.text_white)
             detail = f"{provider_label} · {model_name}" if model_name else "等待配置 AI 后端"
-            p.text("small", 11.0, x + 20.0, y + 57.0, p.fit("small", 11.0, detail + "  ·  可查询进度，不能控制游戏或执行命令", w - 250.0), p.text_secondary, 0.9)
+            maa_note = "Maa-Agent 已检测，启动需逐次批准" if (snapshot.get("maa_backend") or {}).get("available") else "Maa-Agent 未部署：只读模式"
+            p.text("small", 11.0, x + 20.0, y + 57.0, p.fit("small", 11.0, detail + "  ·  " + maa_note, w - 250.0), p.text_secondary, 0.9)
         else:
             p.text("tech", 9.6, x + 20.0, y + 14.0, "DSH // GAME CONTROL SESSION · OPTIONAL", p.text_secondary, 0.85)
             p.text("bold", 20.0, x + 20.0, y + 28.0, "游戏控制会话", p.text_white)
@@ -2003,7 +2027,11 @@ class FrostlineApp:
 
         base_top = y + 96.0
         banner_h = 0.0
-        if connected_ui and not direct and permission != FULL_ACCESS_PRESET:
+        approval = snapshot.get("approval") if direct and connected_ui else None
+        if isinstance(approval, dict):
+            banner_h = 144.0
+            self._draw_direct_approval_banner(p, x + 16.0, base_top, w - 32.0, banner_h, approval)
+        elif connected_ui and not direct and permission != FULL_ACCESS_PRESET:
             banner_h = 72.0
             self._draw_chat_permission_banner(
                 p,
@@ -4060,13 +4088,17 @@ def self_test() -> dict[str, Any]:
             "requires_network": False,
             "is_real_progress": False,
         }
+        maa_backend = MaaAgentBackend.discover(ROOT)
         result["ai"] = {
             "providers": ["openai_compatible", "dsh"],
             "direct_chat": True,
             "streaming": True,
             "readonly_tools": ["get_progress_overview", "list_chapters", "get_current_chapter_stages"],
-            "write_tools": False,
-            "game_control_via_direct_ai": False,
+            "approval_gated_tools": ["maa_start_copilot"],
+            "automatic_safety_tools": ["maa_poll_run", "maa_cancel_run"],
+            "write_tools_without_approval": False,
+            "approval_required_for_start": True,
+            "maa_agent_available_in_runtime": maa_backend.available,
             "key_storage": "Windows Credential Manager (user generic credential)",
         }
         result["ok"] = bool(

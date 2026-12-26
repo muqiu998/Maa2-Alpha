@@ -120,6 +120,10 @@ class _MockHandler(BaseHTTPRequestHandler):
                 name, arguments = "get_current_chapter_stages", '{"section":"ex"}'
             elif model == "tool-chapters":
                 name, arguments = "list_chapters", "{}"
+            elif model == "tool-maa-start":
+                name, arguments = "maa_start_copilot", json.dumps({"job_file": "demo-job.json", "expected_stage": "AUR-EX-01", "mode": "normal", "abort_on_leak": True, "max_attempts": 2, "current_formation": True, "timeout": 600})
+            elif model == "tool-maa-cancel":
+                name, arguments = "maa_cancel_run", json.dumps({"run_id": "run12345"})
             else:
                 name, arguments = "get_progress_overview", "{}"
             # Split both name and arguments across deltas to verify accumulation.
@@ -259,8 +263,9 @@ class AIWorkerTests(unittest.TestCase):
                 self.assertTrue(state["connected"])
                 self.assertEqual(state["provider_label"], "OpenAI 兼容")
                 self.assertTrue(state["capabilities"]["tools"])
-                self.assertEqual(state["capabilities"]["tool_scope"], "read_only")
+                self.assertEqual(state["capabilities"]["tool_scope"], "read_only_and_approved_control")
                 self.assertFalse(state["capabilities"]["game_control"])
+                self.assertTrue(state["capabilities"]["approval_required_for_start"])
                 worker.send("请总结当前进度")
                 done = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
                 error = worker.get()[1]
@@ -392,9 +397,14 @@ class AIWorkerTests(unittest.TestCase):
                 posts = [item for item in server.httpd.requests if item["method"] == "POST"]
                 self.assertEqual(len(posts), 2)
                 tools = posts[0]["payload"]["tools"]
-                self.assertEqual([tool["function"]["name"] for tool in tools], ["get_progress_overview", "list_chapters", "get_current_chapter_stages"])
+                names = [tool["function"]["name"] for tool in tools]
+                self.assertEqual(names[:3], ["get_progress_overview", "list_chapters", "get_current_chapter_stages"])
+                self.assertEqual(names[3:], ["maa_agent_status", "maa_poll_run", "maa_cancel_run", "maa_start_copilot"])
                 self.assertEqual(posts[0]["payload"]["tool_choice"], "auto")
-                self.assertTrue(all("只读" in tool["function"]["description"] for tool in tools))
+                self.assertTrue(all("只读" in tool["function"]["description"] for tool in tools[:3]))
+                self.assertTrue(all("只读" in tool["function"]["description"] for tool in tools[3:5]))
+                self.assertIn("必须由用户", tools[-1]["function"]["description"])
+                self.assertIn("不得自行批准", tools[-1]["function"]["description"])
                 followup = posts[1]["payload"]["messages"]
                 self.assertEqual([m["role"] for m in followup[:4]], ["system", "user", "assistant", "tool"])
                 assistant_call = followup[2]
@@ -498,6 +508,127 @@ class AIWorkerTests(unittest.TestCase):
             finally:
                 worker.stop()
                 worker.join(timeout=4.0)
+
+    def _maa_backend(self, runtime_dir, calls):
+        from maa_control import MaaAgentBackend
+
+        def runner(args, timeout):
+            calls.append((list(args), timeout))
+            if args[0] == "run-copilot":
+                return {"run_id": "run12345", "executor": "queued", "next": "poll_same_run", "evidence_dir": "C:/private/evidence"}
+            if args[0] == "cancel":
+                return {"executor": "cancellation_requested", "game_stopped": False}
+            if args[0] == "poll":
+                return {"run_id": args[1], "executor": "completed", "game_result": "full_clear", "evidence_dir": "C:/private/evidence", "next": "review"}
+            return {"ok": True}
+
+        return MaaAgentBackend(Path(runtime_dir), None, Path(runtime_dir), runner=runner)
+
+    def test_approved_maa_start_executes_once_with_structured_arguments(self):
+        with _Server() as server, tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "demo-job.json").write_text("{}", encoding="utf-8")
+            calls = []
+            backend = self._maa_backend(temp, calls)
+            config, store = self._config(server.base, model="tool-maa-start")
+            worker = DirectAIWorker(config, store, interval=0.02, backend=backend, approval_timeout=10.0)
+            worker.set_progress_snapshot(build_demo_snapshot())
+            worker.start()
+            try:
+                worker.send("请开始演示关卡")
+                pending = _wait(lambda: (lambda s: s if s.get("approval") else None)(worker.get()[0]))
+                approval = pending["approval"]
+                self.assertEqual(approval["tool"], "maa_start_copilot")
+                self.assertIn("AUR-EX-01", approval["summary"])
+                self.assertEqual(calls, [])
+                self.assertTrue(pending["running"])
+                self.assertEqual(pending["messages"][-1]["text"], "…")
+                self.assertTrue(worker.resolve_approval(approval["id"], True))
+                done = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                self.assertIsNone(done["approval"])
+                self.assertEqual(len(calls), 1)
+                args, timeout = calls[0]
+                self.assertEqual(args[:3], ["run-copilot", str((Path(temp) / "demo-job.json").resolve()), "--expected-stage"])
+                self.assertEqual(args[3:5], ["AUR-EX-01", "--mode"])
+                self.assertIn("normal", args)
+                self.assertIn("--current-formation", args)
+                self.assertIn("--abort-on-leak", args)
+                self.assertEqual(args[args.index("--max-attempts") + 1], "2")
+                self.assertEqual(done["tool_trace"][-1], {"round": 1, "name": "maa_start_copilot", "ok": True})
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                tool_result = json.loads(posts[1]["payload"]["messages"][-1]["content"])
+                self.assertTrue(tool_result["ok"])
+                self.assertEqual(tool_result["started_via"], "maa_start_copilot_after_user_approval")
+                self.assertNotIn("C:/private", json.dumps(tool_result))
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_denied_maa_start_never_executes_and_returns_denial_to_model(self):
+        with _Server() as server, tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "demo-job.json").write_text("{}", encoding="utf-8")
+            calls = []
+            backend = self._maa_backend(temp, calls)
+            config, store = self._config(server.base, model="tool-maa-start")
+            worker = DirectAIWorker(config, store, interval=0.02, backend=backend, approval_timeout=10.0)
+            worker.set_progress_snapshot(build_demo_snapshot())
+            worker.start()
+            try:
+                worker.send("请开始演示关卡")
+                approval = _wait(lambda: (lambda s: s.get("approval"))(worker.get()[0]))
+                self.assertFalse(worker.resolve_approval("wrong-id", True))
+                self.assertTrue(worker.resolve_approval(approval["id"], False))
+                done = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
+                self.assertEqual(calls, [])
+                self.assertEqual(done["tool_trace"], [{"round": 1, "name": "maa_start_copilot", "ok": False}])
+                posts = [item for item in server.httpd.requests if item["method"] == "POST"]
+                result = json.loads(posts[1]["payload"]["messages"][-1]["content"])
+                self.assertEqual(result["error"]["code"], "approval_denied")
+                self.assertIn("未启动任何任务", result["error"]["message"])
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_stop_while_waiting_approval_cancels_without_executing(self):
+        with _Server() as server, tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "demo-job.json").write_text("{}", encoding="utf-8")
+            calls = []
+            backend = self._maa_backend(temp, calls)
+            config, store = self._config(server.base, model="tool-maa-start")
+            worker = DirectAIWorker(config, store, interval=0.02, backend=backend, approval_timeout=30.0)
+            worker.start()
+            try:
+                worker.send("请开始")
+                _wait(lambda: worker.get()[0]["approval"])
+                worker.stop_agent()
+                stopped = _wait(lambda: (lambda s: s if not s["running"] and s.get("stream_error") else None)(worker.get()[0]))
+                self.assertEqual(stopped["stream_error"], "已停止生成。")
+                self.assertIsNone(stopped["approval"])
+                self.assertEqual(calls, [])
+                self.assertEqual(len(stopped["messages"]), 1)
+            finally:
+                worker.stop()
+                worker.join(timeout=4.0)
+
+    def test_safe_status_poll_cancel_tools_work_without_approval(self):
+        from maa_control import MaaControlTools
+
+        with tempfile.TemporaryDirectory() as temp:
+            calls = []
+            backend = self._maa_backend(temp, calls)
+            tools = MaaControlTools(backend)
+            status = tools.execute_safe("maa_agent_status", "{}")
+            self.assertTrue(status["available"])
+            polled = tools.execute_safe("maa_poll_run", '{"run_id":"run12345"}')
+            self.assertEqual(polled["game_result"], "full_clear")
+            self.assertNotIn("private", json.dumps(polled))
+            cancelled = tools.execute_safe("maa_cancel_run", '{"run_id":"run12345"}')
+            self.assertEqual(cancelled["next"], "poll_then_user_verifies_game")
+            self.assertEqual([item[0][0] for item in calls], ["poll", "cancel"])
+            for args in ('{"run_id":"../escape"}', '{"run_id":"short"}', '{"run_id":"ok_run123","extra":1}'):
+                self.assertFalse(tools.execute_safe("maa_cancel_run", args)["ok"])
+            # Direct approved-start entrypoint rejects callers that do not pass the gate decision.
+            denied = tools.execute_approved_start({"job_file": "demo-job.json"}, approved=False)
+            self.assertEqual(denied["error"]["code"], "approval_denied")
 
     def test_redirect_is_not_followed_and_reason_is_sanitized(self):
         with _Server() as server:

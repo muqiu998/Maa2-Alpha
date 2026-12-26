@@ -27,6 +27,8 @@ from ai_settings import (
     default_ai_config,
     validate_ai_config,
 )
+from approvals import ApprovalGate
+from maa_control import CONTROL_TOOL_NAMES, MaaAgentBackend, MaaControlTools
 from readonly_tools import ReadOnlyToolRegistry, sanitize_progress_snapshot
 
 MAX_USER_MESSAGE_CHARS = 16000
@@ -463,8 +465,10 @@ def _network_error(reason: Any, secret: str) -> str:
 class DirectAIWorker(threading.Thread):
     """Owns the in-app conversation for a user-selected direct AI provider."""
 
-    def __init__(self, config: dict[str, Any] | None = None, store: SecretStore | None = None, *, interval: float = 0.05):
+    def __init__(self, config: dict[str, Any] | None = None, store: SecretStore | None = None, *, interval: float = 0.05, backend: MaaAgentBackend | None = None, approval_timeout: float = 180.0):
         super().__init__(name="frostline-direct-ai", daemon=True)
+        self.backend = backend or MaaAgentBackend(None, None, None)
+        self._approval_gate = ApprovalGate(timeout=approval_timeout)
         if store is None:
             from ai_settings import default_secret_store
 
@@ -519,8 +523,13 @@ class DirectAIWorker(threading.Thread):
                 self._commands.append({"type": "send", "text": value})
             self._wake.set()
 
+    def resolve_approval(self, request_id: str, approved: bool) -> bool:
+        """UI-only decision. Models/tools cannot reach this method."""
+        return self._approval_gate.resolve(request_id, approved)
+
     def stop_agent(self) -> None:
         self._cancel.set()
+        self._approval_gate.cancel()
         with self._lock:
             response = self._response
         if response is not None:
@@ -616,11 +625,16 @@ class DirectAIWorker(threading.Thread):
             progress_view = self._progress_view
         api_messages = self._provider_messages(text)
         registry = ReadOnlyToolRegistry(progress_view)
-        tool_definitions = registry.definitions()
+        control = MaaControlTools(self.backend)
+        tool_definitions = registry.definitions() + control.definitions()
         tool_labels = {
             "get_progress_overview": "读取进度概览",
             "list_chapters": "读取篇章列表",
             "get_current_chapter_stages": "读取当前篇章关卡",
+            "maa_agent_status": "检查 Maa-Agent 运行环境",
+            "maa_poll_run": "查询 Maa-Agent 运行状态",
+            "maa_cancel_run": "请求安全停止 Maa-Agent 任务",
+            "maa_start_copilot": "启动 Maa-Agent Copilot（需用户批准）",
         }
 
         def usage_handler(usage: dict[str, Any]) -> None:
@@ -667,7 +681,30 @@ class DirectAIWorker(threading.Thread):
                     raw_arguments = (call.get("function") or {}).get("arguments") or ""
                     calls_used += 1
                     if calls_used > MAX_TOOL_CALLS_PER_TURN:
-                        result = {"ok": False, "error": {"code": "too_many_tool_calls", "message": "本轮只读工具调用次数已达上限"}}
+                        result = {"ok": False, "error": {"code": "too_many_tool_calls", "message": "本轮工具调用次数已达上限"}}
+                    elif name in CONTROL_TOOL_NAMES and name != "maa_start_copilot":
+                        result = control.execute_safe(name, raw_arguments)
+                    elif name == "maa_start_copilot":
+                        plan = control.prepare_start(raw_arguments)
+                        if not plan.get("ok"):
+                            result = plan
+                        else:
+                            try:
+                                request = self._approval_gate.request(name, str(plan["title"]), str(plan["summary"]), list(plan.get("details") or ()))
+                            except RuntimeError:
+                                result = {"ok": False, "error": {"code": "approval_busy", "message": "已有待确认操作，不能重复请求"}}
+                            else:
+                                with self._lock:
+                                    self._activity = "等待用户在应用中明确批准…"
+                                decision, _item = self._approval_gate.wait(self._cancel)
+                                if decision == "cancelled":
+                                    raise AIRequestCancelled()
+                                if decision == "approved":
+                                    result = control.execute_approved_start(plan["arguments"], approved=True)
+                                else:
+                                    code = "approval_expired" if decision == "expired" else "approval_denied"
+                                    message = "用户未在有效期内批准，未执行任何操作" if decision == "expired" else "用户拒绝了该操作，未启动任何任务"
+                                    result = {"ok": False, "error": {"code": code, "message": message}}
                     else:
                         result = registry.execute(name, raw_arguments)
                     with self._lock:
@@ -772,7 +809,9 @@ class DirectAIWorker(threading.Thread):
                 "usage": usage,
                 "activity": self._activity,
                 "tool_trace": [dict(item) for item in self._tool_trace],
-                "capabilities": {"chat": configured, "streaming": configured, "tools": configured, "tool_scope": "read_only", "game_control": False},
+                "approval": self._approval_gate.pending(),
+                "maa_backend": self.backend.status(),
+                "capabilities": {"chat": configured, "streaming": configured, "tools": configured, "tool_scope": "read_only_and_approved_control", "game_control": bool(self.backend.available), "approval_required_for_start": True},
             }
             return snapshot, None
 
