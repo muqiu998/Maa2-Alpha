@@ -1,10 +1,13 @@
 from pathlib import Path
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import maa_control  # noqa: E402
 from maa_control import MaaAgentBackend, MaaControlTools, _sanitize_backend_error  # noqa: E402
 
 
@@ -46,6 +49,43 @@ class ControlPolicyTests(unittest.TestCase):
                 self.assertEqual(cleaned, sample)
         self.assertIn("<local-path>", _sanitize_backend_error(samples[0]))
         self.assertLessEqual(len(_sanitize_backend_error("x" * 500)), 240)
+
+    def test_cli_mapping_for_missing_run_never_returns_local_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "maa_agent").mkdir()
+            (root / "maa_agent" / "__main__.py").write_text("", encoding="utf-8")
+            (root / "python.exe").write_bytes(b"fixture")
+            backend = MaaAgentBackend(root, root / "python.exe", root / "runtime")
+            run_id = "0" * 32
+            raw_error = f"[Errno 2] No such file or directory: '{root}\\runtime\\runs\\{run_id}\\result.json'"
+            completed = subprocess.CompletedProcess([], 1, stdout=json.dumps({"error": raw_error}).encode(), stderr=b"")
+            with patch.object(maa_control.subprocess, "run", return_value=completed) as invoked:
+                result = backend.poll(run_id)
+            self.assertEqual(result, {"ok": False, "error": {"code": "maa_run_not_found", "message": "未找到该 Maa-Agent run_id 的记录；请核对任务编号，不会自动创建任务"}})
+            self.assertNotIn(str(root), json.dumps(result, ensure_ascii=False))
+            self.assertNotIn("result.json", json.dumps(result, ensure_ascii=False))
+            self.assertEqual(invoked.call_args.args[0][-2:], ["poll", run_id])
+            self.assertFalse((root / "runtime").exists())
+
+    def test_other_real_cli_errors_are_sanitized_and_limited_before_model_sees_them(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "maa_agent").mkdir()
+            (root / "maa_agent" / "__main__.py").write_text("", encoding="utf-8")
+            (root / "python.exe").write_bytes(b"fixture")
+            backend = MaaAgentBackend(root, root / "python.exe", root / "runtime")
+            user = "fixture" + "_user_42"
+            raw_error = "Cannot read " + "/home/" + user + "/private/profile.json: " + "detail " * 100
+            completed = subprocess.CompletedProcess([], 1, stdout=json.dumps({"error": raw_error}).encode(), stderr=b"")
+            with patch.object(maa_control.subprocess, "run", return_value=completed):
+                result = backend.cancel("a" * 32)
+            self.assertEqual(result["error"]["code"], "maa_cli_error")
+            message = result["error"]["message"]
+            self.assertNotIn(user, message)
+            self.assertNotIn("/home", message)
+            self.assertIn("<local-path>", message)
+            self.assertLessEqual(len(message), 240)
 
     def test_prepare_is_side_effect_free_and_describes_actions_and_hash(self):
         with tempfile.TemporaryDirectory() as temp:
