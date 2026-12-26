@@ -712,7 +712,7 @@ class DirectAIWorker(threading.Thread):
                                 if decision == "cancelled":
                                     raise AIRequestCancelled()
                                 if decision == "approved":
-                                    result = control.execute_approved_start(plan["arguments"], approved=True)
+                                    result = control.execute_approved_start(plan["arguments"], approved=True, expected_sha256=plan.get("job_sha256"))
                                 else:
                                     code = "approval_expired" if decision == "expired" else "approval_denied"
                                     message = "用户未在有效期内批准，未执行任何操作" if decision == "expired" else "用户拒绝了该操作，未启动任何任务"

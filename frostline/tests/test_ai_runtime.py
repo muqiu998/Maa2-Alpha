@@ -526,7 +526,7 @@ class AIWorkerTests(unittest.TestCase):
 
     def test_approved_maa_start_executes_once_with_structured_arguments(self):
         with _Server() as server, tempfile.TemporaryDirectory() as temp:
-            (Path(temp) / "demo-job.json").write_text("{}", encoding="utf-8")
+            (Path(temp) / "demo-job.json").write_text(json.dumps({"stage_name": "AUR-EX-01", "actions": [{"type": "SkillDaemon"}]}), encoding="utf-8")
             calls = []
             backend = self._maa_backend(temp, calls)
             from audit_log import AuditLog
@@ -578,7 +578,7 @@ class AIWorkerTests(unittest.TestCase):
 
     def test_denied_maa_start_never_executes_and_returns_denial_to_model(self):
         with _Server() as server, tempfile.TemporaryDirectory() as temp:
-            (Path(temp) / "demo-job.json").write_text("{}", encoding="utf-8")
+            (Path(temp) / "demo-job.json").write_text(json.dumps({"stage_name": "AUR-EX-01", "actions": [{"type": "SkillDaemon"}]}), encoding="utf-8")
             calls = []
             backend = self._maa_backend(temp, calls)
             config, store = self._config(server.base, model="tool-maa-start")
@@ -603,7 +603,7 @@ class AIWorkerTests(unittest.TestCase):
 
     def test_stop_while_waiting_approval_cancels_without_executing(self):
         with _Server() as server, tempfile.TemporaryDirectory() as temp:
-            (Path(temp) / "demo-job.json").write_text("{}", encoding="utf-8")
+            (Path(temp) / "demo-job.json").write_text(json.dumps({"stage_name": "AUR-EX-01", "actions": [{"type": "SkillDaemon"}]}), encoding="utf-8")
             calls = []
             backend = self._maa_backend(temp, calls)
             config, store = self._config(server.base, model="tool-maa-start")

@@ -6,10 +6,12 @@ are injected in tests (never start a game/emulator during unit tests).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import time
 from typing import Any, Callable
@@ -19,6 +21,9 @@ from progress import _find_workspace_root
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,80}$")
 STAGE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
 MODE_MAX_ATTEMPTS = {"normal": 3, "raid": 3, "hard": 1}
+ALLOWED_ACTION_TYPES = {"Deploy", "Retreat", "Skill", "SkillUsage", "SpeedUp", "SwitchSpeed", "BulletTime", "Output", "SkillDaemon", "Click", "Swipe"}
+MAX_JOB_BYTES = 2_000_000
+MAX_ACTIONS = 1000
 CONTROL_TOOL_NAMES = ("maa_agent_status", "maa_poll_run", "maa_cancel_run", "maa_start_copilot")
 
 
@@ -224,23 +229,43 @@ class MaaControlTools:
         if resolved.parent != runtime or not resolved.is_file() or candidate.is_symlink() or resolved.suffix.lower() != ".json":
             return _error("invalid_job_file", "作业文件必须位于 Maa-Agent 运行目录顶层且是普通 JSON 文件")
         try:
-            data = json.loads(resolved.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError()
-        except (OSError, ValueError):
+            if resolved.stat().st_size > MAX_JOB_BYTES:
+                return _error("invalid_job_file", "作业文件超过 2 MB 上限")
+            raw_bytes = resolved.read_bytes()
+            digest = hashlib.sha256(raw_bytes).hexdigest()
+            data = json.loads(raw_bytes.decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return _error("invalid_job_file", "作业文件不是有效 UTF-8 JSON 对象")
+        if not isinstance(data, dict):
             return _error("invalid_job_file", "作业文件不是有效 JSON 对象")
+        stage_name = data.get("stage_name")
+        if not isinstance(stage_name, str) or not STAGE_CODE_RE.match(stage_name) or stage_name.upper() != args["expected_stage"].upper():
+            return _error("job_stage_mismatch", "作业 stage_name 必须与 expected_stage 一致，避免批准关卡与实际作业不符")
+        actions = data.get("actions")
+        if not isinstance(actions, list) or not actions or len(actions) > MAX_ACTIONS or any(not isinstance(action, dict) for action in actions):
+            return _error("invalid_job_actions", "作业必须含受限数量的动作对象列表")
+        action_types: dict[str, int] = {}
+        for action in actions:
+            kind = action.get("type", "Deploy")
+            if not isinstance(kind, str) or kind not in ALLOWED_ACTION_TYPES:
+                return _error("invalid_job_actions", "作业包含未允许的动作类型")
+            action_types[kind] = action_types.get(kind, 0) + 1
         args["job_file"] = resolved.name
         mode_label = {"normal": "普通", "raid": "突袭", "hard": "磨难"}[args["mode"]]
+        action_summary = "、".join(f"{kind}×{count}" for kind, count in sorted(action_types.items()))
+        screen_actions = action_types.get("Click", 0) + action_types.get("Swipe", 0)
         details = [
-            f"作业文件：{resolved.name}",
+            f"作业文件：{resolved.name} · SHA-256 {digest[:12]}…",
             f"目标关卡：{args['expected_stage']} · {mode_label}模式",
+            f"共 {len(actions)} 个动作：{action_summary}",
+            *(["含 Click/Swipe 屏幕动作；批准前请确认你已审阅其坐标与来源。"] if screen_actions else []),
             f"最多尝试 {args['max_attempts']} 次 · {'漏怪自动中止' if args['abort_on_leak'] else '不启用漏怪中止'}",
             f"使用当前编队：{'是' if args['current_formation'] else '否'} · 超时 {args['timeout']} 秒",
             "可能启动或操作模拟器、开始关卡并消耗游戏资源；批准只对本次调用有效。",
         ]
-        return {"ok": True, "approval_required": True, "arguments": args, "title": "批准 Maa-Agent 开始一次 Copilot 任务？", "summary": f"即将对 {args['expected_stage']}（{mode_label}）启动受控执行", "details": details}
+        return {"ok": True, "approval_required": True, "arguments": args, "job_sha256": digest, "title": "批准 Maa-Agent 开始一次 Copilot 任务？", "summary": f"即将对 {args['expected_stage']}（{mode_label}）启动受控执行", "details": details}
 
-    def execute_approved_start(self, args: dict[str, Any], *, approved: bool) -> dict[str, Any]:
+    def execute_approved_start(self, args: dict[str, Any], *, approved: bool, expected_sha256: str | None = None) -> dict[str, Any]:
         # Defense in depth: this function refuses unless the caller passes the
         # UI-gate decision explicitly; argument strings never carry approval.
         if approved is not True:
@@ -250,4 +275,11 @@ class MaaControlTools:
             return error or _error("invalid_arguments", "参数校验失败")
         if not self.backend.available:
             return _error("maa_agent_unavailable", "Maa-Agent 运行环境未部署")
+        # Re-inspect the exact file after the human decision. A changed or
+        # replaced job must be shown to the user again, never silently start.
+        checked = self.prepare_start(validated)
+        if not checked.get("ok"):
+            return checked
+        if not expected_sha256 or not isinstance(expected_sha256, str) or not secrets.compare_digest(checked["job_sha256"], expected_sha256):
+            return _error("job_changed_after_approval", "作业文件在批准后发生变化，已拒绝启动；请重新核对并批准")
         return self.backend.start_copilot(validated)
