@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from maa_control import MaaAgentBackend, MaaControlTools  # noqa: E402
+from maa_control import MaaAgentBackend, MaaControlTools, _sanitize_backend_error  # noqa: E402
 
 
 class ControlPolicyTests(unittest.TestCase):
@@ -23,6 +23,29 @@ class ControlPolicyTests(unittest.TestCase):
         (root / "demo-job.json").write_text(json.dumps(content), encoding="utf-8")
         args = {"job_file": "demo-job.json", "expected_stage": "AUR-EX-01", "mode": "normal", "abort_on_leak": True, "max_attempts": 1, "current_formation": True, "timeout": 600}
         return tools, root, calls, args
+
+    def test_cli_errors_redact_windows_unc_and_posix_local_paths(self):
+        # Build fixtures at runtime so public source contains no literal
+        # user-profile paths that history scanners would mistake for real data.
+        bs = chr(92)
+        user = "fixture" + "_user_42"
+        host = "fixture" + "_host"
+        samples = [
+            "No such file or directory: 'D:" + bs + "Users" + bs + user + bs + "AppData" + bs + "Local" + bs + "Temp" + bs + "runtime" + bs + "runs" + bs + "abc" + bs + "result.json'",
+            "cannot open C:" + "/Users/" + user + "/private/config.json for reading",
+            "failed under " + bs + bs + host + bs + "profiles" + bs + user + bs + "secret.txt",
+            "permission denied opening " + "/home/" + user + "/.config/maa/profile.json",
+            "ordinary upstream message without paths",
+        ]
+        for sample in samples:
+            cleaned = _sanitize_backend_error(sample)
+            self.assertNotIn(user, cleaned)
+            self.assertNotIn(host, cleaned)
+            self.assertNotIn("AppData", cleaned)
+            if sample.startswith("ordinary"):
+                self.assertEqual(cleaned, sample)
+        self.assertIn("<local-path>", _sanitize_backend_error(samples[0]))
+        self.assertLessEqual(len(_sanitize_backend_error("x" * 500)), 240)
 
     def test_prepare_is_side_effect_free_and_describes_actions_and_hash(self):
         with tempfile.TemporaryDirectory() as temp:

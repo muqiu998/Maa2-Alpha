@@ -31,6 +31,16 @@ def _error(code: str, message: str) -> dict[str, Any]:
     return {"ok": False, "error": {"code": code, "message": message}}
 
 
+def _sanitize_backend_error(text: str) -> str:
+    """Remove local absolute paths from CLI errors before model/audit exposure."""
+    value = str(text or "")
+    value = re.sub(r"[A-Za-z]:[\\/][^\r\n'\"<>|]*", "<local-path>", value)
+    value = re.sub(r"\\\\[^\s\\/'\"]+\\[^\r\n'\"<>|]*", "<local-path>", value)
+    value = re.sub(r"(?<![A-Za-z0-9:])/(?:[^\s/'\"<>]+/)+[^\s'\"<>]*", "<local-path>", value)
+    value = re.sub(r"\s+", " ", value).strip()
+    return value[:240] or "Maa-Agent 返回了未分类错误"
+
+
 class MaaAgentBackend:
     def __init__(self, root: Path | None, python: Path | None, runtime_dir: Path | None, *, runner: Callable[[list[str], float], dict[str, Any]] | None = None):
         # Normalize Windows short (RUNNER~1) and long temp paths consistently so
@@ -99,7 +109,10 @@ class MaaAgentBackend:
         if not isinstance(result, dict):
             return _error("invalid_backend_response", "Maa-Agent CLI 返回非对象")
         if result.get("error"):
-            return _error("maa_cli_error", str(result["error"])[:300])
+            raw_error = str(result["error"])
+            if "result.json" in raw_error and "No such file or directory" in raw_error:
+                return _error("maa_run_not_found", "未找到该 Maa-Agent run_id 的记录；请核对任务编号，不会自动创建任务")
+            return _error("maa_cli_error", _sanitize_backend_error(raw_error))
         return result
 
     @staticmethod
