@@ -2,6 +2,12 @@
 
 本项目按时间记录公开里程碑。各版本完整说明保存在 [`docs/releases/`](docs/releases/)；当前推荐版本与下载以 [Releases](https://github.com/muqiu998/Maa2-Alpha/releases) 顶部标注为准。未签名预览均不是正式稳定版；真实模型、真机控制和最终法务签核另列边界。
 
+## Unreleased — 待下一里程碑构建
+
+- AI 设置页新增“清除当前地址已保存的 Key”：仅删除当前配置目标对应的 Windows 凭据；二次点击 10 秒内确认；保留路由配置并重置当前会话；失败不改动凭据，不显示或记录明文。
+- 新增只读“环境健康”页与 `environment_health.py`：静态汇总真实/演示数据、AI 配置、Key 是否存在、内置 Maa-Agent 检测及应用内工具策略；明确外部 MAA/Core/ADB 与模拟器“未自动检查”，不运行 doctor、不触碰 ADB、不发网络请求。
+- 补充凭据清除成功/失败/重复操作/不回显测试与环境健康纯逻辑测试。**这些源码改进尚未包含在 preview.14 安装器中，也未发新 Release。**
+
 ## v0.2.0-preview.14 — 2026-12-27
 
 - AI 设置页主动提示优先选择支持 tools/function calling 的模型，并说明明确拒绝工具时自动降级为无工具纯聊天。

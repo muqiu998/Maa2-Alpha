@@ -82,8 +82,94 @@ class AIAppIntegrationTests(unittest.TestCase):
         self.assertEqual(len(app.ai_worker.configs), 1)
         self.assertTrue(app.ai_worker.configs[0]["credential_target"])
         self.assertEqual(app.ai_secret_store.get_secret(app.ai_worker.configs[0]["credential_target"]), SECRET)
+        self.assertTrue(app.ai_key_present)
         self.assertIsNone(app.chat_snapshot)
         self.assertFalse(app.chat_input_active)
+
+    def test_explicit_clear_deletes_only_credential_and_resets_worker_without_echoing_key(self):
+        import main
+
+        class _Worker:
+            def __init__(self):
+                self.configs = []
+
+            def update_config(self, config):
+                self.configs.append(dict(config))
+
+        app = object.__new__(main.FrostlineApp)
+        app.ai_secret_store = ai_settings.MemorySecretStore()
+        app.ai_draft_provider = "openai_compatible"
+        app.ai_draft_base_url = "https://example.invalid/v1"
+        app.ai_draft_model = "mock-model"
+        app.ai_api_key_input = SECRET
+        app.ai_worker = _Worker()
+        app.ai_config = ai_settings.default_ai_config()
+        app.ai_status = ""
+        app.ai_status_kind = ""
+        app.chat_snapshot = {"old": True}
+        app.chat_error = "old"
+        app.chat_input_active = True
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ai_config.json"
+            with patch.object(main, "AI_CONFIG_PATH", path):
+                app._save_ai_draft()
+            raw_before = path.read_text(encoding="utf-8")
+            target = app.ai_config["credential_target"]
+            self.assertTrue(app.ai_key_present)
+            self.assertIsNotNone(app.ai_secret_store.get_secret(target))
+            self.assertTrue(app._clear_ai_saved_key())
+            raw_after = path.read_text(encoding="utf-8")
+        self.assertEqual(raw_before, raw_after)
+        self.assertIsNone(app.ai_secret_store.get_secret(target))
+        self.assertFalse(app.ai_key_present)
+        self.assertEqual(app.ai_api_key_input, "")
+        self.assertEqual(app.ai_status_kind, "ok")
+        self.assertIn("已清除当前地址保存的 API Key", app.ai_status)
+        self.assertIn(target[:10], app.ai_status)
+        self.assertIn("重新输入并保存 Key", app.ai_status)
+        self.assertNotIn(SECRET, app.ai_status)
+        self.assertNotIn(SECRET, raw_after)
+        self.assertEqual(len(app.ai_worker.configs), 2)
+        self.assertEqual(app.ai_worker.configs[-1]["credential_target"], target)
+        self.assertEqual(app.ai_worker.configs[-1]["base_url"], "https://example.invalid/v1")
+        self.assertNotIn(SECRET, str(app.ai_worker.configs))
+        self.assertIsNone(app.chat_snapshot)
+        self.assertFalse(app.chat_input_active)
+        # Second explicit clear is a harmless no-op and does not touch worker again.
+        self.assertFalse(app._clear_ai_saved_key())
+        self.assertEqual(app.ai_status_kind, "info")
+        self.assertIn("没有可清除", app.ai_status)
+        self.assertEqual(len(app.ai_worker.configs), 2)
+
+    def test_clear_key_failure_is_reported_without_deleting_or_echoing_secret(self):
+        import main
+
+        class _Worker:
+            def __init__(self):
+                self.calls = 0
+
+            def update_config(self, config):
+                self.calls += 1
+
+        class _FailingStore(ai_settings.MemorySecretStore):
+            def delete_secret(self, target):
+                raise ai_settings.SecretStoreError("Windows credential delete denied")
+
+        app = object.__new__(main.FrostlineApp)
+        app.ai_secret_store = _FailingStore()
+        target = ai_settings.credential_target_for("https://example.invalid/v1")
+        app.ai_secret_store.set_secret(target, SECRET)
+        app.ai_config = {"provider": "openai_compatible", "base_url": "https://example.invalid/v1", "model": "mock-model", "credential_target": target}
+        app.ai_api_key_input = ""
+        app.ai_worker = _Worker()
+        app.ai_status = ""
+        app.ai_status_kind = ""
+        self.assertFalse(app._clear_ai_saved_key())
+        self.assertEqual(app.ai_status_kind, "error")
+        self.assertIn("清除已保存的 API Key 失败", app.ai_status)
+        self.assertNotIn(SECRET, app.ai_status)
+        self.assertEqual(app.ai_secret_store.get_secret(target), SECRET)
+        self.assertEqual(app.ai_worker.calls, 0)
 
     def test_failed_save_keeps_previous_backend_active(self):
         import main

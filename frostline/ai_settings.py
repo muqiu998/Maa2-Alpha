@@ -217,6 +217,22 @@ def _target(config: dict[str, Any]) -> str:
     return str(config.get("credential_target") or "")
 
 
+def has_saved_ai_key(config: dict[str, Any], store: SecretStore) -> bool:
+    """Return only credential presence; the plaintext value never leaves the store call."""
+    target = _target(config)
+    if not target:
+        return False
+    return store.get_secret(target) is not None
+
+
+def clear_saved_ai_key(config: dict[str, Any], store: SecretStore) -> bool:
+    """Explicitly delete the active config's stored key; routing config is untouched."""
+    target = _target(config)
+    if not target:
+        return False
+    return store.delete_secret(target)
+
+
 def default_ai_config() -> dict[str, Any]:
     return {"provider": PROVIDER_OPENAI_COMPATIBLE, "base_url": "", "model": "", "credential_target": ""}
 

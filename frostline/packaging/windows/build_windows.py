@@ -45,7 +45,7 @@ ORIGINAL_ASSETS = [
     "assets/backgrounds/nightfall.jpg",
     "assets/theme_nightfall.png",
 ]
-APP_FILES = ["main.py", "ui.py", "progress.py", "worker.py", "chat_worker.py", "ai_settings.py", "ai_worker.py", "readonly_tools.py", "tool_activity.py", "approvals.py", "maa_control.py", "audit_log.py", "job_library.py", "run_health.py", "data_setup.py", "demo_data.py", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "config.example.json"]
+APP_FILES = ["main.py", "ui.py", "progress.py", "worker.py", "chat_worker.py", "ai_settings.py", "ai_worker.py", "readonly_tools.py", "tool_activity.py", "environment_health.py", "approvals.py", "maa_control.py", "audit_log.py", "job_library.py", "run_health.py", "data_setup.py", "demo_data.py", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "config.example.json"]
 MAA_AGENT_SOURCE = WORKSPACE / "maa-agent"
 MAA_AGENT_DISTRIBUTIONS = ("maa", "numpy", "numpy.libs", "PIL", "MaaAgentBinary", "strenum")
 MAA_AGENT_METADATA = ("maafw-*.dist-info", "pillow-*.dist-info", "strenum-*.dist-info", "numpy-*.dist-info", "MaaAgentBinary-*.dist-info")

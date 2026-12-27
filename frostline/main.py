@@ -29,7 +29,10 @@ from ai_settings import (
     AIConfigError,
     PROVIDER_DSH,
     PROVIDER_OPENAI_COMPATIBLE,
+    SecretStoreError,
+    clear_saved_ai_key,
     default_secret_store,
+    has_saved_ai_key,
     load_ai_config,
     save_ai_config,
 )
@@ -40,6 +43,7 @@ from tool_activity import format_tool_activity
 from chat_worker import FrostlineChatWorker
 from data_setup import pick_folder, pick_json_file, save_selection
 from demo_data import DEMO_NOTICE, build_demo_snapshot
+from environment_health import build_health_report
 from job_library import DeleteConfirmation, JOB_DELETE_CONFIRM_SECONDS, JobLibrary
 from progress import ProgressStore, default_data_paths, load_config
 from run_health import recent_guard_warnings
@@ -115,6 +119,14 @@ PAGES = [
         "title": "AI 提供方",
         "subtitle": "选择自己的 AI 后端；API Key 只保存在 Windows 凭据管理器",
         "icon": "ai",
+    },
+    {
+        "id": "health",
+        "nav": "环境",
+        "nav_en": "HEALTH",
+        "title": "环境健康",
+        "subtitle": "只读静态检查数据、AI、凭据与内置运行时；不调用 doctor、不连接 ADB、不发网络请求",
+        "icon": "health",
     },
     {
         "id": "theme",
@@ -523,8 +535,12 @@ class FrostlineApp:
         self.ai_draft_base_url = str(loaded_ai.get("base_url") or "")
         self.ai_draft_model = str(loaded_ai.get("model") or "")
         self.ai_api_key_input = ""
-        self.ai_status = self.ai_config_error or ""
-        self.ai_status_kind = "error" if self.ai_config_error else "info"
+        self.ai_key_present = False
+        self.ai_key_check_error = ""
+        self.ai_key_clear_confirmation = DeleteConfirmation(10.0)
+        self._refresh_ai_key_presence()
+        self.ai_status = self.ai_config_error or self.ai_key_check_error or ""
+        self.ai_status_kind = "error" if (self.ai_config_error or self.ai_key_check_error) else "info"
         self.ai_snapshot: dict[str, Any] = {}
         self.ai_audit = AuditLog(ROOT / "ai_audit.jsonl")
         self.ai_worker = DirectAIWorker(loaded_ai, self.ai_secret_store, backend=MaaAgentBackend.discover(ROOT), audit_log=self.ai_audit)
@@ -896,7 +912,49 @@ class FrostlineApp:
             )
         return "\n".join(lines)
 
+    def _refresh_ai_key_presence(self) -> None:
+        try:
+            self.ai_key_present = has_saved_ai_key(self.ai_config, self.ai_secret_store)
+            self.ai_key_check_error = ""
+        except SecretStoreError as error:
+            self.ai_key_present = False
+            self.ai_key_check_error = str(error)
+
+    def _clear_ai_saved_key(self) -> bool:
+        confirmation = getattr(self, "ai_key_clear_confirmation", None)
+        if confirmation is not None:
+            confirmation.cancel()
+        target = str(self.ai_config.get("credential_target") or "")
+        try:
+            deleted = clear_saved_ai_key(self.ai_config, self.ai_secret_store)
+        except SecretStoreError as error:
+            self.ai_key_check_error = str(error)
+            self.ai_status = f"清除已保存的 API Key 失败：{error}"
+            self.ai_status_kind = "error"
+            return False
+        self.ai_key_present = False
+        self.ai_key_check_error = ""
+        self.ai_api_key_input = ""
+        fingerprint = target[:10] + "…" if target else "（无目标）"
+        if not deleted:
+            self.ai_status_kind = "info"
+            self.ai_status = f"当前凭据目标 {fingerprint} 没有可清除的已保存 Key；当前会话未重置。"
+            return False
+        self.ai_worker.update_config(dict(self.ai_config))
+        self.chat_snapshot = None
+        self.chat_error = None
+        self.chat_input_active = False
+        self.ai_status_kind = "ok"
+        self.ai_status = (
+            f"已清除当前地址保存的 API Key（凭据目标指纹 {fingerprint}）。路由配置仍保留；"
+            "如果当前是需要 Key 的远程服务，请重新输入并保存 Key 才能调用；本地免 Key 服务不受影响。"
+        )
+        return True
+
     def _save_ai_draft(self) -> None:
+        confirmation = getattr(self, "ai_key_clear_confirmation", None)
+        if confirmation is not None:
+            confirmation.cancel()
         try:
             saved = save_ai_config(
                 AI_CONFIG_PATH,
@@ -915,6 +973,7 @@ class FrostlineApp:
         self.ai_draft_base_url = saved.get("base_url", "")
         self.ai_draft_model = saved.get("model", "")
         self.ai_api_key_input = ""
+        self._refresh_ai_key_presence()
         self.ai_worker.update_config(saved)
         self.chat_snapshot = None
         self.chat_error = None
@@ -1275,6 +1334,8 @@ class FrostlineApp:
                 p.icon_layers(icon_x, center_y - 8.0, 16.0, icon_color, 1.3)
             elif page["id"] == "ai":
                 p.icon_snowflake(icon_x + 8.0, center_y - 8.0, 8.5, icon_color, 1.25)
+            elif page["id"] == "health":
+                p.icon_refresh(icon_x + 8.0, center_y - 1.0, 7.0, icon_color, 1.35)
             elif page["id"] == "theme":
                 p.icon_palette(icon_x, center_y - 8.0, 16.0, icon_color, 1.3)
             else:
@@ -1448,6 +1509,8 @@ class FrostlineApp:
             self._draw_chapters(p)
         elif self.page == "ai":
             self._draw_ai_settings_page(p)
+        elif self.page == "health":
+            self._draw_health_page(p)
         elif self.page == "theme":
             self._draw_theme_page(p)
         else:
@@ -3186,7 +3249,15 @@ class FrostlineApp:
             self.ai_api_key_input = self._draw_ai_text_field(p, "api_key", self.ai_api_key_input, x + 32.0, y + 376.0, 944.0, password=True, placeholder="输入 API Key；仅保存到 Windows 凭据管理器，配置文件不保存明文")
             save_clicked = self._draw_setup_button(p, "save_ai_direct", "保存 AI 配置", x + 32.0, y + 430.0, 184.0, 36.0)
             test_clicked = self._draw_setup_button(p, "test_ai_direct", "测试连接", x + 228.0, y + 430.0, 154.0, 36.0)
-            p.text("small", 9.4, x + 400.0, y + 441.0, "远程地址必须 HTTPS；http 仅允许本机回环。留空 Key 会沿用该地址已保存的凭据。", p.text_muted, 0.9)
+            clear_clicked = False
+            credential_target = str(self.ai_config.get("credential_target") or "")
+            clear_armed = bool(self.ai_key_present and self.ai_key_clear_confirmation.is_pending("ai_key", credential_target, self.now))
+            if self.ai_key_present:
+                clear_label = "再次点击确认清除" if clear_armed else f"清除 Key · {credential_target[:8]}…"
+                clear_clicked = self._draw_setup_button(p, "clear_ai_key", clear_label, x + 394.0, y + 430.0, 190.0, 36.0)
+                p.text("small", 9.4, x + 596.0, y + 441.0, "远程须 HTTPS · http 仅回环 · 留空沿用", p.text_muted, 0.9)
+            else:
+                p.text("small", 9.4, x + 400.0, y + 441.0, "远程地址必须 HTTPS；http 仅允许本机回环。留空 Key 会沿用该地址已保存的凭据。", p.text_muted, 0.9)
             hint = "模型建议：选择支持 tools/function calling 的模型才能查询进度或请求受控启动；服务明确拒绝工具时会自动降级为无工具纯聊天。"
             p.text("small", 9.2, x + 32.0, y + 472.0, p.fit("small", 9.2, hint, w - 64.0), pack(*WARN), 0.92)
         else:
@@ -3200,6 +3271,18 @@ class FrostlineApp:
             self.ai_worker.test_connection()
             self.ai_status = "已发起连接测试；将请求 Base URL 下的 /models，不会发送聊天消息。"
             self.ai_status_kind = "info"
+        if direct_draft and clear_clicked:
+            if clear_armed:
+                self._clear_ai_saved_key()
+            else:
+                self.ai_key_clear_confirmation.request("ai_key", credential_target, self.now)
+                self.ai_status = (
+                    "请再次点击「确认清除」以删除当前生效地址在 Windows 凭据管理器中保存的 API Key；"
+                    "10 秒内有效。路由配置不会自动删除，Key 内容不会显示。"
+                )
+                self.ai_status_kind = "info"
+        elif save_clicked or test_clicked or not direct_draft:
+            self.ai_key_clear_confirmation.cancel()
 
         status_y = y + 488.0
         if self.ai_status:
@@ -3216,6 +3299,56 @@ class FrostlineApp:
         p.line(x + 30.0, y + h - 78.0, x + w - 30.0, y + h - 78.0, pack(160, 205, 238, 0.12), 1.0)
         p.text("small", 9.8, x + 32.0, y + h - 62.0, "工具边界：只读查询自动执行；Maa-Agent 启动须逐次人工批准并可独立停止；没有任意命令或普通文件写入工具。消息、工具结果与进度会发送至你选择的服务。", p.text_muted, 0.92)
         p.text("small", 9.8, x + 32.0, y + h - 36.0, "API Key 由 Windows 凭据管理器保护，不写入 ai_config.json、日志或快照；重新安装前请在系统中自行撤销旧 Key。", p.text_muted, 0.92)
+
+    def _draw_health_page(self, p: Painter) -> None:
+        x, y, w, h = 252.0, 148.0, 1008.0, 612.0
+        p.panel(x, y, w, h, 18.0, alpha=min(0.62, self.glass * 0.95))
+        p.text("tech", 9.4, x + 30.0, y + 18.0, "ENVIRONMENT // OFFLINE READ-ONLY HEALTH", p.accent_color, 0.9)
+        report = build_health_report(
+            snapshot=self.snapshot,
+            ai_snapshot=self.ai_snapshot,
+            ai_config=self.ai_config,
+            ai_key_present=bool(getattr(self, "ai_key_present", False)),
+            worker_error=self.worker_error,
+            credential_error=getattr(self, "ai_key_check_error", "") or None,
+        )
+        overall_color = pack(*SUCCESS) if report["overall"] == "app_ready" else pack(*ERROR) if report["overall"] == "needs_attention" else pack(*WARN)
+        p.text("bold", 19.0, x + 30.0, y + 35.0, "环境健康与能力边界", p.text_white)
+        badge_w = p.measure("small", 9.8, report["label"])[0] + 26.0
+        badge_x = x + w - 30.0 - badge_w
+        p.draw.add_rect_filled(ImVec2(badge_x, y + 33.0), ImVec2(badge_x + badge_w, y + 56.0), with_alpha(overall_color, 0.12), 9.0)
+        p.draw.add_rect(ImVec2(badge_x, y + 33.0), ImVec2(badge_x + badge_w, y + 56.0), with_alpha(overall_color, 0.42), 9.0, 1.0, 0)
+        p.text("small", 9.8, badge_x + 13.0, y + 38.0, report["label"], overall_color, 0.96)
+        p.text("small", 10.3, x + 30.0, y + 67.0, p.fit("small", 10.3, report["detail"], w - 60.0), p.text_secondary, 0.94)
+
+        palette = {
+            "ok": pack(*SUCCESS),
+            "demo": pack(*WARN),
+            "warning": pack(*WARN),
+            "error": pack(*ERROR),
+            "info": p.accent_color,
+            "unverified": p.text_muted,
+        }
+        gap = 14.0
+        card_w = (w - 48.0 - gap) * 0.5
+        card_h = 126.0
+        top = y + 100.0
+        for index, item in enumerate(report["items"][:6]):
+            cx = x + 24.0 + (index % 2) * (card_w + gap)
+            cy = top + (index // 2) * (card_h + 10.0)
+            color = palette.get(item["status"], p.accent_color)
+            p.draw.add_rect_filled(ImVec2(cx, cy), ImVec2(cx + card_w, cy + card_h), with_alpha(color, 0.065), 12.0)
+            p.draw.add_rect(ImVec2(cx, cy), ImVec2(cx + card_w, cy + card_h), with_alpha(color, 0.34), 12.0, 1.0, 0)
+            p.draw.add_circle_filled(ImVec2(cx + 17.0, cy + 20.0), 3.6, color)
+            p.text("bold", 12.4, cx + 29.0, cy + 10.0, item["title"], p.text_white)
+            status_w = p.measure("small", 9.3, item["badge"])[0]
+            p.text("small", 9.3, cx + card_w - 14.0 - status_w, cy + 12.0, item["badge"], color, 0.98)
+            p.wrapped_text("regular", 10.0, cx + 14.0, cy + 34.0, item["summary"], p.text_secondary, 0.95, wrap_width=card_w - 28.0, shadow=False)
+            p.text("small", 9.2, cx + 14.0, cy + card_h - 23.0, p.fit("small", 9.2, item["action"], card_w - 28.0), color, 0.92)
+
+        p.line(x + 28.0, y + h - 77.0, x + w - 28.0, y + h - 77.0, pack(160, 205, 238, 0.13), 1.0)
+        p.text("small", 9.6, x + 30.0, y + h - 64.0, "本页只读取应用已加载的脱敏状态：不启动游戏/模拟器，不读取 Key 明文，不调用 doctor 或 ADB，不发送网络请求。", p.text_muted, 0.94)
+        p.text("small", 9.6, x + 30.0, y + h - 38.0, "需要修改时：AI 与 Key 在「AI 设置」，本机进度数据在「数据」；外部 MAA/ADB 与真实模型效果仍须经授权后实际验收。", p.text_muted, 0.94)
 
     def _draw_theme_page(self, p: Painter) -> None:
         gx, gy, gw, gh = 252.0, 148.0, 650.0, 330.0
