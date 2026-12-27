@@ -1,3 +1,4 @@
+import importlib.util
 import shutil
 import struct
 from pathlib import Path
@@ -7,9 +8,14 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import main  # noqa: E402
+HAS_IMGUI = importlib.util.find_spec("imgui_bundle") is not None
+if HAS_IMGUI:
+    import main  # noqa: E402
+else:
+    main = None
 
 
+@unittest.skipUnless(HAS_IMGUI, "requires imgui-bundle from frostline/requirements.txt")
 class OriginalThemeAssetTests(unittest.TestCase):
     def test_public_default_is_an_original_built_in_theme(self):
         self.assertEqual(main.DEFAULT_SETTINGS["theme"], "nightfall")

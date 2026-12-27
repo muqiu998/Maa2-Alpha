@@ -1,11 +1,17 @@
 from pathlib import Path
+import importlib.util
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import main  # noqa: E402
+HAS_IMGUI = importlib.util.find_spec("imgui_bundle") is not None
+if HAS_IMGUI:
+    import main  # noqa: E402
+else:
+    main = None
 
 
+@unittest.skipUnless(HAS_IMGUI, "requires imgui-bundle from frostline/requirements.txt")
 class FirstRunStateTests(unittest.TestCase):
     def test_initial_loading_only_before_first_result_or_error(self):
         self.assertTrue(main.is_initial_loading(None, None))
@@ -14,6 +20,7 @@ class FirstRunStateTests(unittest.TestCase):
         self.assertFalse(main.is_initial_loading({"overview": {}}, "temporary error"))
 
 
+@unittest.skipUnless(HAS_IMGUI, "requires imgui-bundle from frostline/requirements.txt")
 class PackagedSelfTest(unittest.TestCase):
     def test_self_test_checks_original_assets_without_writing_settings(self):
         settings = main.SETTINGS_PATH

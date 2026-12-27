@@ -36,6 +36,7 @@ from ai_settings import (
 from ai_worker import DirectAIWorker
 from audit_log import AuditLog
 from maa_control import MaaAgentBackend
+from tool_activity import format_tool_activity
 from chat_worker import FrostlineChatWorker
 from data_setup import pick_folder, pick_json_file, save_selection
 from demo_data import DEMO_NOTICE, build_demo_snapshot
@@ -54,7 +55,7 @@ CONFIG_PATH = ROOT / "config.json"
 LOCAL_THEMES_PATH = ROOT / "themes.local.json"
 LOG_PATH = ROOT / "frostline.log"
 WINDOW_TITLE = "Frostline - 明日方舟进度"
-VERSION = "0.2.0-preview.13"
+VERSION = "0.2.0-preview.14"
 BASE_W, BASE_H = 1280, 780
 
 DEFAULT_SETTINGS = {
@@ -922,7 +923,7 @@ class FrostlineApp:
         if saved["provider"] == PROVIDER_DSH:
             self.ai_status = "已选择 DSH 可选后端。旧 DSH 聊天桥授权流程保持不变；请确保 DSH 正在运行并已加载进度插件。"
         else:
-            self.ai_status = "AI 配置已保存。API Key（如有）只保存在 Windows 凭据管理器；可点击“测试连接”或前往「指挥」页开始只读工具对话（模型需支持工具调用）。"
+            self.ai_status = "AI 配置已保存。API Key（如有）只保存在 Windows 凭据管理器；可点击“测试连接”或前往「指挥」页开始对话。查询进度和请求受控启动建议使用支持工具调用的模型。"
 
     def _animate(self) -> None:
         smooth = bool(self.settings["smooth"])
@@ -1482,6 +1483,7 @@ class FrostlineApp:
                     "text": text,
                     "role": role,
                     "pending": bool(message.get("pending")),
+                    "trace": bool(message.get("trace")),
                     "x": bubble_x,
                     "y": cursor,
                     "w": bubble_w,
@@ -1516,11 +1518,18 @@ class FrostlineApp:
                 p.draw.add_circle(
                     ImVec2(avatar_x, avatar_y), CHAT_AVATAR_RADIUS, p.accent_a(0.32), 24, 1.0
                 )
-                p.icon_snowflake(avatar_x, avatar_y, 6.5, p.accent_a(0.92), 1.15)
-                fill = pack(4, 13, 27, 0.88)
-                border = pack(156, 200, 235, 0.22)
+                is_trace = bool(item.get("trace"))
+                if is_trace:
+                    p.icon_snowflake(avatar_x, avatar_y, 6.5, pack(*WARN), 1.15)
+                    fill = pack(34, 27, 17, 0.90)
+                    border = pack(255, 202, 114, 0.42)
+                    text_color = p.text_secondary
+                else:
+                    p.icon_snowflake(avatar_x, avatar_y, 6.5, p.accent_a(0.92), 1.15)
+                    fill = pack(4, 13, 27, 0.88)
+                    border = pack(156, 200, 235, 0.22)
+                    text_color = p.text_primary
                 alpha = 1.0
-                text_color = p.text_primary
             else:
                 fill = pack(8, 22, 42, 0.86)
                 accent_fill = p.accent_a(0.10 if item["pending"] else 0.18)
@@ -1688,7 +1697,7 @@ class FrostlineApp:
             title = "AI 正在回复…"
             body = "回复会逐字显示在这里；可随时点击右上角停止。"
         elif direct:
-            title = "与你的 AI 助手开始只读对话"
+            title = "与你的 AI 助手开始受监督对话"
             body = f"当前后端：{provider_label}。只读进度工具会自动执行；Maa-Agent 启动等敏感工具必须由您点击批准，拒绝或超时不会执行。消息、工具查询与结果会发送到您选择的 AI 服务。"
         elif chat_error:
             title = "等待 DSH 游戏控制服务"
@@ -2106,6 +2115,10 @@ class FrostlineApp:
         )
 
         messages = list(snapshot.get("messages") or [])
+        if direct and messages:
+            trace_text = format_tool_activity(snapshot.get("tool_trace") or [])
+            if trace_text:
+                messages.append({"role": "assistant", "text": trace_text, "pending": False, "trace": True})
         items, content_h = self._chat_layout(p, messages, view_x, view_w - 8.0)
         max_scroll = max(0.0, content_h - view_h)
         key = "command_chat"
@@ -3151,7 +3164,7 @@ class FrostlineApp:
         p.panel(x, y, w, h, 18.0, alpha=min(0.62, self.glass * 0.95))
         p.text("tech", 9.4, x + 30.0, y + 20.0, "AI PROVIDER // BRING YOUR OWN MODEL", p.accent_color, 0.9)
         p.text("bold", 20.0, x + 30.0, y + 36.0, "选择你的 AI 后端", p.text_white)
-        p.text("small", 10.4, x + 30.0, y + 66.0, "当前开放只读进度查询工具，不会写文件、执行命令或控制游戏。DSH 不再是必需组件。", p.text_secondary, 0.92)
+        p.text("small", 10.4, x + 30.0, y + 66.0, "只读进度查询自动执行；Maa-Agent 启动必须由你在「指挥」页逐次批准。不会执行任意命令或写普通文件，DSH 不再是必需组件。", p.text_secondary, 0.92)
         direct_draft = self.ai_draft_provider == PROVIDER_OPENAI_COMPATIBLE
         if self._draw_ai_provider_card(p, "provider_openai", "OpenAI 兼容 API / 本地模型", "DeepSeek API、OpenAI、OpenRouter、Ollama、LM Studio、vLLM 等", "用户提供 Base URL、模型名和 API Key；本地回环服务可免 Key", x + 24.0, y + 94.0, 464.0, direct_draft):
             self.ai_draft_provider = PROVIDER_OPENAI_COMPATIBLE
@@ -3174,10 +3187,12 @@ class FrostlineApp:
             save_clicked = self._draw_setup_button(p, "save_ai_direct", "保存 AI 配置", x + 32.0, y + 430.0, 184.0, 36.0)
             test_clicked = self._draw_setup_button(p, "test_ai_direct", "测试连接", x + 228.0, y + 430.0, 154.0, 36.0)
             p.text("small", 9.4, x + 400.0, y + 441.0, "远程地址必须 HTTPS；http 仅允许本机回环。留空 Key 会沿用该地址已保存的凭据。", p.text_muted, 0.9)
+            hint = "模型建议：选择支持 tools/function calling 的模型才能查询进度或请求受控启动；服务明确拒绝工具时会自动降级为无工具纯聊天。"
+            p.text("small", 9.2, x + 32.0, y + 472.0, p.fit("small", 9.2, hint, w - 64.0), pack(*WARN), 0.92)
         else:
             p.text("bold", 15.0, x + 32.0, y + 242.0, "DSH 模式保持原有授权流程", p.text_white)
             p.text("small", 11.2, x + 32.0, y + 274.0, "选择后，「指挥」页继续连接 DSH 专用会话。只有用户点击“允许完全权限”后，Agent 才能访问本机命令、ADB 与模拟器。", p.text_secondary, 0.92)
-            p.text("small", 11.2, x + 32.0, y + 300.0, "本应用的直接 AI 模式不使用 DSH 的完全权限；当前仅提供只读进度工具，不会因为选择了 AI 就获得游戏控制能力。", p.text_secondary, 0.92)
+            p.text("small", 11.2, x + 32.0, y + 300.0, "直接 AI 模式不使用 DSH 的完全权限：只读查询自动执行；只有检测到 Maa-Agent 且你逐次批准后才受控启动，可独立停止。", p.text_secondary, 0.92)
             save_clicked = self._draw_setup_button(p, "save_ai_dsh", "保存 DSH 选择", x + 32.0, y + 430.0, 184.0, 36.0)
         if save_clicked:
             self._save_ai_draft()
@@ -3199,7 +3214,7 @@ class FrostlineApp:
                 color = pack(*SUCCESS) if test_status == "ok" else pack(*ERROR) if test_status == "error" else p.text_secondary
                 p.wrapped_text("regular", 10.2, x + 32.0, status_y, "连接测试：" + test_message, color, 0.95, wrap_width=w - 64.0)
         p.line(x + 30.0, y + h - 78.0, x + w - 30.0, y + h - 78.0, pack(160, 205, 238, 0.12), 1.0)
-        p.text("small", 9.8, x + 32.0, y + h - 62.0, "只读工具预览：AI 可查询进度，不能写文件、执行命令、启动游戏或修改游戏状态。消息、工具查询与结果会发送到你选择的服务。", p.text_muted, 0.92)
+        p.text("small", 9.8, x + 32.0, y + h - 62.0, "工具边界：只读查询自动执行；Maa-Agent 启动须逐次人工批准并可独立停止；没有任意命令或普通文件写入工具。消息、工具结果与进度会发送至你选择的服务。", p.text_muted, 0.92)
         p.text("small", 9.8, x + 32.0, y + h - 36.0, "API Key 由 Windows 凭据管理器保护，不写入 ai_config.json、日志或快照；重新安装前请在系统中自行撤销旧 Key。", p.text_muted, 0.92)
 
     def _draw_theme_page(self, p: Painter) -> None:

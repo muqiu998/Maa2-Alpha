@@ -31,6 +31,7 @@ from approvals import ApprovalGate
 from audit_log import AuditLog
 from maa_control import CONTROL_TOOL_NAMES, RUN_ID_RE, MaaAgentBackend, MaaControlTools
 from readonly_tools import ReadOnlyToolRegistry, sanitize_progress_snapshot
+from tool_activity import trace_entry
 
 MAX_USER_MESSAGE_CHARS = 16000
 MAX_TOOL_ROUNDS = 6
@@ -816,10 +817,11 @@ class DirectAIWorker(threading.Thread):
                         with self._lock:
                             self._active_run_id = result["run_id"]
                     result_error = result.get("error") if isinstance(result.get("error"), dict) else {}
-                    audit("tool_call", tool=name[:64], ok=bool(result.get("ok")), approval=approval_label, approval_id=approval_id, round=round_index + 1, error_code=str(result_error.get("code") or "")[:80] or None, scope="control" if name in CONTROL_TOOL_NAMES else "readonly")
+                    activity = trace_entry(round_index + 1, name, bool(result.get("ok")), approval_label)
+                    audit("tool_call", tool=name[:64], ok=bool(result.get("ok")), approval=approval_label, approval_id=approval_id, round=round_index + 1, error_code=str(result_error.get("code") or "")[:80] or None, scope=activity["scope"])
                     with self._lock:
-                        self._tool_trace.append({"round": round_index + 1, "name": name, "ok": bool(result.get("ok"))})
-                        self._activity = f"只读工具：{tool_labels.get(name, '查询应用数据')}…"
+                        self._tool_trace.append(activity)
+                        self._activity = f"正在处理工具：{tool_labels.get(name, '查询应用数据')}…"
                     api_messages.append(
                         {"role": "tool", "tool_call_id": call_id, "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}
                     )

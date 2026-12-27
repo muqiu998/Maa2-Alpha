@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,11 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from job_library import DeleteConfirmation, JOB_DELETE_CONFIRM_SECONDS, JobLibrary  # noqa: E402
-import main  # noqa: E402
+HAS_IMGUI = importlib.util.find_spec("imgui_bundle") is not None
+if HAS_IMGUI:
+    import main  # noqa: E402
+else:
+    main = None
 
 
 def write_job(path: Path, marker: str = "test"):
@@ -44,6 +49,7 @@ class DeleteConfirmationTests(unittest.TestCase):
         self.assertFalse(confirmation.request("all", "all", 2.0))
 
 
+@unittest.skipUnless(HAS_IMGUI, "requires imgui-bundle from frostline/requirements.txt")
 class SettingsDeletionDefaultTests(unittest.TestCase):
     def test_new_profile_defaults_to_two_click_confirmation(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -71,6 +77,7 @@ class SettingsDeletionDefaultTests(unittest.TestCase):
                 self.assertIs(settings["confirm_job_delete"], value)
 
 
+@unittest.skipUnless(HAS_IMGUI, "requires imgui-bundle from frostline/requirements.txt")
 class JobDeleteFooterTests(unittest.TestCase):
     def test_footer_matches_two_click_mode_and_never_claims_immediate_deletion(self):
         footer = main.job_delete_footer(True)

@@ -1,12 +1,12 @@
 # Maa2 Alpha
 
-Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制的社区开源实验项目。本仓库当前为 **v0.2.0-preview.13「自包含 Maa-Agent 运行时 + 人工批准门禁」未签名预发布**，包含三个相对独立的组件：
+Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制的社区开源实验项目。本仓库当前为 **v0.2.0-preview.14「自包含 Maa-Agent 运行时 + 人工批准门禁」未签名预发布**，包含三个相对独立的组件：
 
 | 目录 | 组件 | 作用 |
 | --- | --- | --- |
 | [`frostline/`](frostline/) | Maa2 / Frostline 桌面应用 | 原创夜航主题、进度总览、本地数据接入与 **自选 AI 后端的只读聊天预览**；Windows 自包含安装器由此组件构建 |
 | [`arknights-progress/`](arknights-progress/) | DSH 进度面板插件（可选集成） | 读取本机 MAA 运行记录，在 DeepSeek Harness 中展示关卡进度，并为原有可选的 DSH 聊天模式提供桥；不再是直接 AI 模式的前提 |
-| [`maa-agent/`](maa-agent/) | Maa-Agent 游戏控制工作区 | 面向受监督游戏操作的 Agent 工作区与脚本；v0.2.0-preview.13 安装器捆绑其源码与可移植 Python 依赖（MaaFw/MAAgentBinary/NumPy/Pillow/StrEnum），仍不含官方 MAA/maa-cli、Core 资源、模拟器或用户凭据。直接 AI 的开始工具必须逐次人工批准，未授权不会执行。 |
+| [`maa-agent/`](maa-agent/) | Maa-Agent 游戏控制工作区 | 面向受监督游戏操作的 Agent 工作区与脚本；v0.2.0-preview.14 安装器捆绑其源码与可移植 Python 依赖（MaaFw/MAAgentBinary/NumPy/Pillow/StrEnum），仍不含官方 MAA/maa-cli、Core 资源、模拟器或用户凭据。直接 AI 的开始工具必须逐次人工批准，未授权不会执行。 |
 
 ## Alpha 状态与重要说明
 
@@ -21,7 +21,7 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 
 预发布资产由本仓库的 **Releases** 页面提供：
 
-1. 下载 `Maa2Frostline-Setup-0.2.0-preview.13.exe`。它是自包含的 Windows 安装器，内嵌本地 Python 运行时、`imgui-bundle`、Frostline 源码、自选 AI 提供方、安全凭据与工具模块、可移植 Maa-Agent 及依赖、内置原创演示数据及许可证；约 163 MB，不随包附带 API Key、运行记录或用户配置。官方 MAA/maa-cli、Core 资源、模拟器和 ADB 需用户已有。
+1. 下载 `Maa2Frostline-Setup-0.2.0-preview.14.exe`。它是自包含的 Windows 安装器，内嵌本地 Python 运行时、`imgui-bundle`、Frostline 源码、自选 AI 提供方、安全凭据与工具模块、可移植 Maa-Agent 及依赖、内置原创演示数据及许可证；约 163 MB，不随包附带 API Key、运行记录或用户配置。官方 MAA/maa-cli、Core 资源、模拟器和 ADB 需用户已有。
 2. 可选：下载同页的 `SHA256SUMS.txt` 并核对安装器 SHA-256。
 3. 在资源管理器中双击安装器。未签名提示是否继续由你决定；请只运行你信任来源的文件。
 4. 正常情况可选择安装目录并完成安装。若当前未签名程序被系统拒绝写入默认用户目录，安装器会探测可写性，自动改用安装器旁的 `Maa2FrostlineInstalled` 并启用 **Portable install**（不创建开始菜单或 HKCU 卸载项）。
@@ -33,7 +33,7 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 - 安装器与启动器未做 Authenticode 签名，无公开时间戳。校验和只用于确认文件完整性，不代表 Windows 信任签名。
 - 在做出正式稳定发布声明前，仍需最终第三方通知、SBOM 与法务复核。
 
-### 在应用内选择自己的 AI（0.2.0-preview.13）
+### 在应用内选择自己的 AI（0.2.0-preview.14）
 
 安装并打开后，左侧选择 **「AI 设置」**：
 
@@ -43,6 +43,7 @@ Maa2 是一个面向《明日方舟》本地进度查看与受监督游戏控制
 - **只读流式聊天与工具调用**：在「指挥」页输入，通过 `/chat/completions` 流式接收，可停止、清空对话。模型可按需调用 `get_progress_overview`、`list_chapters`、`get_current_chapter_stages`（可按 main/ex/story/tutorial 等过滤）查询应用的白名单进度投影。返回数据包括演示/真实标记、篇章摘要、目标、关卡模式/通关/星级/尝试次数；不包含本地路径、凭据、截图、原始运行记录或文件内容。模型需支持 OpenAI 兼容 tools/function calling；单纯聊天仍可使用。
 - **人工批准与受控 Maa-Agent**：preview.6 的隔离安装自检确认内置 Maa-Agent 后端可用。`maa_agent_poll` 查询状态，`maa_cancel_run` 只请求取消；`maa_start_copilot` 先显示本次关卡、模式、次数、编队、超时与资源风险，只有用户点击“批准本次执行”才调用一次，拒绝/错误 ID/超时/停止都不执行，模型与工具结果不能调用批准接口。作业只允许运行目录顶层普通 JSON，模式次数严格限制，返回过滤证据路径。取消不保证已撤退或关闭游戏。**自动测试只用 fake runner；未实际执行内置 Maa-Agent 控制或真机/真实模型验收，不能保证每台环境开箱能运行任务。**
 - **当前安全边界**：只有只读进度查询自动执行；Maa-Agent 开始是唯一需人工逐次批准的写操作；没有任意 shell、文件写入、通用网络或模型自定义工具。批准只对本次有效；停止请求独立于模型网络连接。消息、所需工具结果、进度与开始计划参数会发送到用户选择的 AI 服务；演示模式明确标为虚构，模型 API 费用由用户账号承担。
+- **工具活动可见且脱敏**：`tool_activity.py` 在对话末尾显示琥珀色的本轮工具活动记录，逐条标出“只读查询·自动执行”“高风险控制·你未批准/已获你本次批准”“安全停止请求·自动执行”；记录仅含工具名、成功布尔、范围与批准结果，不显示参数、结果、Key 或路径，也不会写回模型上下文。AI 设置页同时提示优先选择支持 tools/function calling 的模型，并说明明确不支持时会自动降级为无工具纯聊天。
 - **DSH 可选保留**：选择 DSH 后端后继续走原有插件桥、专用会话和人工完全权限流程。直接模式与 DSH 模式互不替代安全授权。
 
 后续工具调用、权限确认与受控游戏控制仍是未完成阶段；本仓库不会把路线图描述成当前已具备的能力。

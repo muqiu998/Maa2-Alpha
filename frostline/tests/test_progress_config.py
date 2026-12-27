@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import sys
@@ -54,10 +53,15 @@ class ProgressConfigTests(unittest.TestCase):
                 for name in ("MAA2_HOME", "ARK_STAGE_TABLE", "ARK_RUNTIME_DIR", "ARK_MANUAL_STATE"):
                     os.environ.pop(name, None)
                 paths = progress.default_data_paths(project)
-            self.assertEqual(Path(paths["stage_table_path"]), workspace / "data" / "stage_table.json")
-            self.assertEqual(Path(paths["runtime_dir"]), workspace / "maa-agent" / ".runtime")
-            self.assertEqual(Path(paths["manual_state_path"]), workspace / "ark-progress-state.json")
-            self.assertNotIn(str(workspace), json.dumps(paths))
+            expected = {
+                "stage_table_path": workspace / "data" / "stage_table.json",
+                "runtime_dir": workspace / "maa-agent" / ".runtime",
+                "manual_state_path": workspace / "ark-progress-state.json",
+                "chapter_titles_file": workspace / "arknights-progress" / "data" / "chapter-titles.json",
+            }
+            # Compare structured paths. The old substring assertion was vacuous
+            # on Windows because JSON escaping hides backslashes and Unicode.
+            self.assertEqual({key: Path(value) for key, value in paths.items()}, expected)
 
     def test_nested_portable_copy_discovers_complete_workspace_layout(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -91,8 +95,16 @@ class ProgressConfigTests(unittest.TestCase):
                 for name in ("MAA2_HOME", "ARK_STAGE_TABLE", "ARK_RUNTIME_DIR", "ARK_MANUAL_STATE"):
                     os.environ.pop(name, None)
                 paths = progress.default_data_paths(project)
-            self.assertEqual(Path(paths["stage_table_path"]), fallback / "Maa2" / "stage_table.json")
-            self.assertNotIn(str(workspace / "data"), json.dumps(paths))
+            fallback_root = fallback / "Maa2"
+            self.assertEqual(
+                {key: Path(value) for key, value in paths.items()},
+                {
+                    "stage_table_path": fallback_root / "stage_table.json",
+                    "runtime_dir": fallback_root / "runtime",
+                    "manual_state_path": fallback_root / "ark-progress-state.json",
+                    "chapter_titles_file": fallback_root / "chapter-titles.json",
+                },
+            )
 
     def test_packaged_install_falls_back_to_per_user_data_directory(self):
         with tempfile.TemporaryDirectory() as temp:

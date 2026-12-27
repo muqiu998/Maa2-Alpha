@@ -413,7 +413,7 @@ class AIWorkerTests(unittest.TestCase):
                 worker.send("请核对我的当前进度")
                 state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
                 self.assertEqual(state["messages"][-1]["text"], "工具结果已收到，这是最终只读回答。")
-                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_progress_overview", "ok": True}])
+                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_progress_overview", "ok": True, "scope": "readonly", "approval": "not_required"}])
                 self.assertEqual(state["activity"], "")
                 self.assertEqual(state["usage"]["total_tokens"], 21)
                 self.assertIsNone(state["stream_error"])
@@ -458,7 +458,7 @@ class AIWorkerTests(unittest.TestCase):
                 worker.send("列出当前篇章的 EX 关")
                 state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
                 self.assertIsNone(state["stream_error"])
-                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_current_chapter_stages", "ok": True}])
+                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_current_chapter_stages", "ok": True, "scope": "readonly", "approval": "not_required"}])
                 posts = [item for item in server.httpd.requests if item["method"] == "POST"]
                 arguments = json.loads(posts[1]["payload"]["messages"][2]["tool_calls"][0]["function"]["arguments"])
                 self.assertEqual(arguments, {"section": "ex"})
@@ -478,7 +478,7 @@ class AIWorkerTests(unittest.TestCase):
             try:
                 worker.send("尝试不存在的工具")
                 state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
-                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_filesystem", "ok": False}])
+                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_filesystem", "ok": False, "scope": "rejected", "approval": "not_required"}])
                 self.assertIsNone(state["stream_error"])
                 posts = [item for item in server.httpd.requests if item["method"] == "POST"]
                 result = json.loads(posts[1]["payload"]["messages"][3]["content"])
@@ -499,7 +499,7 @@ class AIWorkerTests(unittest.TestCase):
                 worker.send("用错误参数查询")
                 state = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
                 self.assertIsNone(state["stream_error"])
-                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_current_chapter_stages", "ok": False}, {"round": 2, "name": "list_chapters", "ok": True}])
+                self.assertEqual(state["tool_trace"], [{"round": 1, "name": "get_current_chapter_stages", "ok": False, "scope": "readonly", "approval": "not_required"}, {"round": 2, "name": "list_chapters", "ok": True, "scope": "readonly", "approval": "not_required"}])
                 self.assertIn("参数格式有误", state["messages"][-1]["text"])
                 self.assertIn("工具结果已收到", state["messages"][-1]["text"])
                 posts = [item for item in server.httpd.requests if item["method"] == "POST"]
@@ -579,7 +579,7 @@ class AIWorkerTests(unittest.TestCase):
                 self.assertIn("--current-formation", args)
                 self.assertIn("--abort-on-leak", args)
                 self.assertEqual(args[args.index("--max-attempts") + 1], "2")
-                self.assertEqual(done["tool_trace"][-1], {"round": 1, "name": "maa_start_copilot", "ok": True})
+                self.assertEqual(done["tool_trace"][-1], {"round": 1, "name": "maa_start_copilot", "ok": True, "scope": "control", "approval": "approved"})
                 posts = [item for item in server.httpd.requests if item["method"] == "POST"]
                 tool_result = json.loads(posts[1]["payload"]["messages"][-1]["content"])
                 self.assertTrue(tool_result["ok"])
@@ -671,7 +671,7 @@ class AIWorkerTests(unittest.TestCase):
                     second = _wait(lambda: (lambda s: s if len(s["messages"]) == 4 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
                     self.assertIsNone(second["approval"])
                     self.assertEqual(len(calls), 1)
-                    self.assertEqual(second["tool_trace"][-1], {"round": 1, "name": "maa_start_copilot", "ok": False})
+                    self.assertEqual(second["tool_trace"][-1], {"round": 1, "name": "maa_start_copilot", "ok": False, "scope": "control", "approval": "not_required"})
                     # Idle UI stop queues a safety cancel without needing the model.
                     worker.stop_agent()
                     canceled = _wait(lambda: (lambda s: s if len(calls) == 2 and s.get("stop_notice") else None)(worker.get()[0]))
@@ -698,7 +698,7 @@ class AIWorkerTests(unittest.TestCase):
                 self.assertTrue(worker.resolve_approval(approval["id"], False))
                 done = _wait(lambda: (lambda s: s if len(s["messages"]) == 2 and not s["running"] and not s["messages"][-1]["pending"] else None)(worker.get()[0]))
                 self.assertEqual(calls, [])
-                self.assertEqual(done["tool_trace"], [{"round": 1, "name": "maa_start_copilot", "ok": False}])
+                self.assertEqual(done["tool_trace"], [{"round": 1, "name": "maa_start_copilot", "ok": False, "scope": "control", "approval": "denied"}])
                 posts = [item for item in server.httpd.requests if item["method"] == "POST"]
                 result = json.loads(posts[1]["payload"]["messages"][-1]["content"])
                 self.assertEqual(result["error"]["code"], "approval_denied")
@@ -824,109 +824,6 @@ class AIWorkerTests(unittest.TestCase):
             finally:
                 worker.stop()
                 worker.join(timeout=4.0)
-
-
-class AIAppIntegrationTests(unittest.TestCase):
-    def test_direct_mode_context_labels_demo_and_real_progress(self):
-        import main
-        from demo_data import build_demo_snapshot
-
-        app = object.__new__(main.FrostlineApp)
-        app.ai_config = {"provider": "openai_compatible"}
-        self.assertTrue(app._is_direct_ai_active())
-        app.ai_config = {"provider": "dsh"}
-        self.assertFalse(app._is_direct_ai_active())
-        app.ai_config = {"provider": "openai_compatible"}
-        app.snapshot = build_demo_snapshot()
-        demo_text = app._ai_context_text()
-        self.assertIn("原创虚构演示", demo_text)
-        self.assertIn("极光航线", demo_text)
-        self.assertIn("15 / 17", demo_text)
-        self.assertIn("不是用户真实进度", demo_text)
-        real_state = {
-            "generated_at": "2026-01-01T00:00:00Z",
-            "overview": {"total_chapters": 2, "total_entries": 8, "run_count": 3},
-            "chapter": {"key": "fixture", "title": "测试进度", "prefix": "T", "current_chapter_key": "fixture", "cleared_entries": 3, "entry_count": 5, "node_count": 4, "current": {"code": "T-04", "name": "测试关卡", "mode": "normal", "cleared": False, "attempt_status": "failed"}},
-        }
-        app.snapshot = {"source_mode": "real", "overview": real_state, "chapter": real_state}
-        real_text = app._ai_context_text()
-        self.assertIn("真实进度", real_text)
-        self.assertIn("测试进度", real_text)
-        self.assertIn("3 / 5", real_text)
-        self.assertIn("失败", real_text)
-        self.assertNotIn("原创虚构演示", real_text)
-        self.assertNotIn("Authorization", real_text)
-
-    def test_save_draft_updates_worker_without_persisting_plaintext_key(self):
-        import main
-
-        class _Worker:
-            def __init__(self):
-                self.configs = []
-
-            def update_config(self, config):
-                self.configs.append(dict(config))
-
-        app = object.__new__(main.FrostlineApp)
-        app.ai_secret_store = ai_settings.MemorySecretStore()
-        app.ai_draft_provider = "openai_compatible"
-        app.ai_draft_base_url = "http://127.0.0.1:1234/v1"
-        app.ai_draft_model = "mock-model"
-        app.ai_api_key_input = SECRET
-        app.ai_worker = _Worker()
-        app.ai_config = ai_settings.default_ai_config()
-        app.ai_status = ""
-        app.ai_status_kind = ""
-        app.chat_snapshot = {"old": True}
-        app.chat_error = "old"
-        app.chat_input_active = True
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "ai_config.json"
-            with patch.object(main, "AI_CONFIG_PATH", path):
-                app._save_ai_draft()
-            raw = path.read_text(encoding="utf-8")
-        self.assertEqual(app.ai_status_kind, "ok")
-        self.assertIn("Windows 凭据管理器", app.ai_status)
-        self.assertEqual(app.ai_api_key_input, "")
-        self.assertEqual(app.ai_config["model"], "mock-model")
-        self.assertNotIn(SECRET, raw)
-        self.assertNotIn(SECRET, str(app.ai_worker.configs))
-        self.assertEqual(len(app.ai_worker.configs), 1)
-        self.assertTrue(app.ai_worker.configs[0]["credential_target"])
-        self.assertEqual(app.ai_secret_store.get_secret(app.ai_worker.configs[0]["credential_target"]), SECRET)
-        self.assertIsNone(app.chat_snapshot)
-        self.assertFalse(app.chat_input_active)
-
-    def test_failed_save_keeps_previous_backend_active(self):
-        import main
-
-        class _Worker:
-            def __init__(self):
-                self.calls = 0
-
-            def update_config(self, config):
-                self.calls += 1
-
-        app = object.__new__(main.FrostlineApp)
-        app.ai_secret_store = ai_settings.MemorySecretStore()
-        app.ai_draft_provider = "openai_compatible"
-        app.ai_draft_base_url = "http://remote.example.com/v1"
-        app.ai_draft_model = "model"
-        app.ai_api_key_input = SECRET
-        app.ai_worker = _Worker()
-        app.ai_config = {"provider": "dsh", "base_url": "", "model": "", "credential_target": ""}
-        app.ai_status = ""
-        app.ai_status_kind = ""
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "ai_config.json"
-            with patch.object(main, "AI_CONFIG_PATH", path):
-                app._save_ai_draft()
-            self.assertFalse(path.exists())
-        self.assertEqual(app.ai_status_kind, "error")
-        self.assertIn("HTTPS", app.ai_status)
-        self.assertNotIn(SECRET, app.ai_status)
-        self.assertEqual(app.ai_config["provider"], "dsh")
-        self.assertEqual(app.ai_worker.calls, 0)
 
 
 if __name__ == "__main__":

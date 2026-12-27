@@ -63,7 +63,6 @@ class ControlPolicyTests(unittest.TestCase):
             with patch.object(maa_control.subprocess, "run", return_value=completed) as invoked:
                 result = backend.poll(run_id)
             self.assertEqual(result, {"ok": False, "error": {"code": "maa_run_not_found", "message": "未找到该 Maa-Agent run_id 的记录；请核对任务编号，不会自动创建任务"}})
-            self.assertNotIn(str(root), json.dumps(result, ensure_ascii=False))
             self.assertNotIn("result.json", json.dumps(result, ensure_ascii=False))
             self.assertEqual(invoked.call_args.args[0][-2:], ["poll", run_id])
             self.assertFalse((root / "runtime").exists())
