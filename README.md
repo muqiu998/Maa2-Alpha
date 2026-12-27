@@ -93,4 +93,4 @@ Frostline 安装器源码与离线构建说明见 [`frostline/packaging/windows/
 - 漏洞或隐私问题请优先通过仓库的 GitHub Security Advisories 私下报告，不要在公开 Issue 中附带真实凭据、运行记录或截图。
 - 本项目是非官方社区工具，与 Hypergryph、Yostar、MaaFramework、DeepSeek、Wiki 或其他相关方没有隶属或背书关系。
 
-更多信息见 [`SECURITY.md`](SECURITY.md)、[`SOURCE_PROVENANCE.md`](SOURCE_PROVENANCE.md) 与 [`docs/releases/v0.2.0-preview.2.md`](docs/releases/v0.2.0-preview.2.md)。较早的 [`v0.2.0-preview.1.md`](docs/releases/v0.2.0-preview.1.md)、[`v0.1.0-alpha.1`](docs/releases/v0.1.0-alpha.1.md) 和 [`v0.1.0-alpha`](docs/releases/v0.1.0-alpha.md) 保留作历史记录。
+更多信息见 [`SECURITY.md`](SECURITY.md)、[`SOURCE_PROVENANCE.md`](SOURCE_PROVENANCE.md)、[`CHANGELOG.md`](CHANGELOG.md) 与当前版本说明 [`docs/releases/v0.2.0-preview.14.md`](docs/releases/v0.2.0-preview.14.md)。更早版本说明保留在 [`docs/releases/`](docs/releases/) 作为历史记录；其中旧功能或限制的描述不代表最新预览状态。
