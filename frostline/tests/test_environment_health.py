@@ -71,6 +71,32 @@ class EnvironmentHealthTests(unittest.TestCase):
         self.assertIn("credential store unavailable", items["credential"]["summary"])
         self.assertNotIn("fedcba9876543210", str(report))
 
+    def test_dsh_ready_is_optional_and_unavailable_active_dsh_is_warned(self):
+        base = {"provider": "openai_compatible", "model": "tool-model", "credential_target": "abcdef1234567890"}
+        ready = {"state": "ready", "label": "已验证 DSH 本地桥与会话可用", "detail": "只读状态检查成功。"}
+        report = build_health_report(snapshot={"source_mode": "demo"}, ai_snapshot={"connected": True, "model": "tool-model", "maa_backend": {"available": True}}, ai_config=base, ai_key_present=True, dsh_status=ready)
+        items = self._by_id(report)
+        self.assertEqual(items["dsh"]["status"], "ok")
+        self.assertIn("不会自动切换", items["dsh"]["action"])
+        self.assertEqual(items["ai"]["status"], "ok")
+        self.assertEqual(report["overall"], "partial")  # demo keeps it partial, not because DSH
+        missing = {"state": "installed_no_bridge", "label": "发现 DSH 安装痕迹，但未检测到插件桥", "detail": "不影响自选直连。"}
+        report = build_health_report(snapshot={"source_mode": "demo"}, ai_snapshot={"connected": True, "model": "tool-model"}, ai_config=base, ai_key_present=True, dsh_status=missing)
+        items = self._by_id(report)
+        self.assertEqual(items["dsh"]["status"], "info")
+        self.assertEqual(items["ai"]["status"], "ok")
+        old_dsh = {**base, "provider": "dsh"}
+        report = build_health_report(snapshot={"source_mode": "demo"}, ai_snapshot={"connected": False}, ai_config=old_dsh, ai_key_present=True, dsh_status={"state": "unreachable", "label": "DSH 本地桥当前无法连接", "detail": "没有启动 DSH。"})
+        items = self._by_id(report)
+        self.assertEqual(items["ai"]["status"], "warning")
+        self.assertIn("但会话当前未验证可用", items["ai"]["summary"])
+        self.assertIn("没有启动 DSH", items["ai"]["summary"])
+        self.assertEqual(items["dsh"]["status"], "warning")
+        self.assertIn("切回直连", items["dsh"]["action"])
+        ready_active = build_health_report(snapshot={"source_mode": "demo"}, ai_snapshot={"connected": False}, ai_config=old_dsh, ai_key_present=True, dsh_status=ready)
+        self.assertEqual(self._by_id(ready_active)["ai"]["status"], "ok")
+        self.assertIn("已验证本地桥与会话可用", self._by_id(ready_active)["ai"]["summary"])
+
     def test_uninitialized_or_hostile_extra_fields_are_ignored(self):
         report = build_health_report(snapshot=None, ai_snapshot=None, ai_config={"provider": "openai_compatible", "api_key": "sk-must-not-appear", "messages": ["private"]}, ai_key_present=False, worker_error="temporary error")
         serialized = str(report)

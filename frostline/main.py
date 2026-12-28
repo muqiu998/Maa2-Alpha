@@ -38,6 +38,8 @@ from ai_settings import (
 )
 from ai_worker import DirectAIWorker
 from audit_log import AuditLog
+from dsh_integration import DSHIntegration, public_dsh_snapshot
+from local_model_discovery import LocalModelDiscovery, choose_discovered_model
 from maa_control import MaaAgentBackend
 from tool_activity import format_tool_activity
 from chat_worker import FrostlineChatWorker
@@ -125,7 +127,7 @@ PAGES = [
         "nav": "环境",
         "nav_en": "HEALTH",
         "title": "环境健康",
-        "subtitle": "只读静态检查数据、AI、凭据与内置运行时；不调用 doctor、不连接 ADB、不发网络请求",
+        "subtitle": "只读检查应用内数据、AI、凭据、内置运行时与可选 DSH 桥；本页不调用 doctor、不连接 ADB、不启动外部程序",
         "icon": "health",
     },
     {
@@ -542,9 +544,19 @@ class FrostlineApp:
         self.ai_status = self.ai_config_error or self.ai_key_check_error or ""
         self.ai_status_kind = "error" if (self.ai_config_error or self.ai_key_check_error) else "info"
         self.ai_snapshot: dict[str, Any] = {}
+        self.dsh_integration = DSHIntegration(ROOT)
+        self.dsh_snapshot = self.dsh_integration.snapshot()
+        self._dsh_generation = int(self.dsh_snapshot.get("generation") or 0)
+        self._dsh_verify_requested = False
+        self.local_model_discovery = LocalModelDiscovery()
+        self.local_model_snapshot = self.local_model_discovery.snapshot()
+        self._local_model_generation = int(self.local_model_snapshot.get("generation") or 0)
         self.ai_audit = AuditLog(ROOT / "ai_audit.jsonl")
         self.ai_worker = DirectAIWorker(loaded_ai, self.ai_secret_store, backend=MaaAgentBackend.discover(ROOT), audit_log=self.ai_audit)
         self.ai_worker.start()
+        if self.dsh_snapshot.get("state") == "bridge_unverified":
+            # Background, read-only loopback check. This never changes provider.
+            self.dsh_integration.start_verify()
         self.themes = discover_themes()
         if not self.themes:
             raise RuntimeError("assets/backgrounds 中没有可用的主题图片")
@@ -863,6 +875,7 @@ class FrostlineApp:
         self._update_window_drag()
         self.snapshot, self.worker_error = self.worker.get()
         self.ai_snapshot = self.ai_worker.get()[0]
+        self._poll_integrations()
         self.ai_worker.set_context(self._ai_context_text())
         self.ai_worker.set_progress_snapshot(self.snapshot)
         direct = self._is_direct_ai_active()
@@ -912,6 +925,75 @@ class FrostlineApp:
             )
         return "\n".join(lines)
 
+    def _poll_integrations(self) -> None:
+        dsh = self.dsh_integration.snapshot()
+        self.dsh_snapshot = dsh
+        generation = int(dsh.get("generation") or 0)
+        if generation != self._dsh_generation:
+            self._dsh_generation = generation
+            if self._dsh_verify_requested:
+                self._dsh_verify_requested = False
+                if dsh.get("state") == "ready":
+                    self.ai_draft_provider = PROVIDER_DSH
+                    self.ai_status = "DSH 本地桥只读验证成功。已选择 DSH 可选后端草稿；点击「保存 DSH 选择」后才会生效，游戏控制仍遵守其独立权限流程。"
+                    self.ai_status_kind = "ok"
+                else:
+                    self.ai_status = f"DSH 验证未通过：{dsh.get('label', '不可用')}。{dsh.get('detail', '')}"
+                    self.ai_status_kind = "error"
+        local = self.local_model_discovery.snapshot()
+        self.local_model_snapshot = local
+        generation = int(local.get("generation") or 0)
+        if generation != self._local_model_generation:
+            self._local_model_generation = generation
+            status = str(local.get("status") or "")
+            if status == "found":
+                chosen = choose_discovered_model(list(local.get("results") or []))
+                if chosen and self.ai_draft_provider == PROVIDER_OPENAI_COMPATIBLE:
+                    name, base_url, model = chosen
+                    self.ai_draft_base_url = base_url
+                    self.ai_draft_model = model
+                    self.ai_api_key_input = ""
+                    self.ai_status = f"已发现并填入本机模型：{name} · {model}（{base_url}）。请核对后点击「保存 AI 配置」；无需填写 Key，搜索不会发送任何聊天内容。"
+                    self.ai_status_kind = "ok"
+                elif not chosen:
+                    self.ai_status = "发现结果不含受信任的回环 /v1 地址，未填入配置。"
+                    self.ai_status_kind = "error"
+            elif status == "empty":
+                self.ai_status = str(local.get("message") or "未发现本机模型服务。")
+                self.ai_status_kind = "info"
+            elif status == "error":
+                self.ai_status = str(local.get("message") or "本机模型发现失败。")
+                self.ai_status_kind = "error"
+
+    def _start_local_model_discovery(self) -> None:
+        if self.local_model_discovery.start():
+            self.local_model_snapshot = self.local_model_discovery.snapshot()
+            self.ai_status = "正在只读检查常见本机回环模型端口；不会扫描局域网、发送 Key 或修改配置。"
+            self.ai_status_kind = "info"
+
+    def _request_dsh_for_use(self) -> None:
+        dsh = self.dsh_integration.snapshot()
+        self.dsh_snapshot = dsh
+        state = str(dsh.get("state") or "")
+        if state == "ready":
+            self.ai_draft_provider = PROVIDER_DSH
+            self.ai_status = "已选择先前验证成功的 DSH 可选后端草稿；点击「保存 DSH 选择」后才会生效。"
+            self.ai_status_kind = "info"
+            return
+        if dsh.get("verifying"):
+            self._dsh_verify_requested = True
+            self.ai_status = "正在验证 DSH 本地桥与会话；确认前不会切换 AI 后端。"
+            self.ai_status_kind = "info"
+            return
+        self._dsh_verify_requested = True
+        if self.dsh_integration.start_verify():
+            self.ai_status = "正在验证 DSH 本地桥与会话；确认前不会切换 AI 后端。"
+            self.ai_status_kind = "info"
+        else:
+            self._dsh_verify_requested = False
+            self.ai_status = f"DSH 暂不可选：{dsh.get('label', '未检测到可用桥')}。{dsh.get('detail', '')}"
+            self.ai_status_kind = "info"
+
     def _refresh_ai_key_presence(self) -> None:
         try:
             self.ai_key_present = has_saved_ai_key(self.ai_config, self.ai_secret_store)
@@ -955,6 +1037,10 @@ class FrostlineApp:
         confirmation = getattr(self, "ai_key_clear_confirmation", None)
         if confirmation is not None:
             confirmation.cancel()
+        if self.ai_draft_provider == PROVIDER_DSH and getattr(self, "dsh_snapshot", {}).get("state") != "ready":
+            self.ai_status = "DSH 尚未通过只读本地桥验证，未保存为当前后端。请先验证；也可继续使用自选 OpenAI 兼容/本机模型。"
+            self.ai_status_kind = "error"
+            return
         try:
             saved = save_ai_config(
                 AI_CONFIG_PATH,
@@ -3206,15 +3292,17 @@ class FrostlineApp:
         y: float,
         w: float,
         selected: bool,
+        enabled: bool = True,
     ) -> bool:
         h = 88.0
-        hovered = self._hovered(x, y, w, h)
-        clicked = self._clicked(x, y, w, h)
-        p.draw.add_rect_filled(ImVec2(x, y), ImVec2(x + w, y + h), p.accent_a(0.16 if selected else 0.06 + (0.05 if hovered else 0.0)), 14.0)
-        p.draw.add_rect(ImVec2(x, y), ImVec2(x + w, y + h), p.accent_a(0.62 if selected else 0.25 + (0.18 if hovered else 0.0)), 14.0, 1.4 if selected else 1.0, 0)
-        p.dot(x + 20.0, y + 23.0, 4.0, p.accent_color if selected else p.text_muted)
-        p.text("bold", 14.2, x + 32.0, y + 12.0, title, p.text_white if selected else p.text_primary)
-        p.text("small", 10.2, x + 18.0, y + 38.0, p.fit("small", 10.2, line1, w - 36.0), p.text_secondary, 0.92)
+        hovered = self._hovered(x, y, w, h) if enabled else False
+        clicked = self._clicked(x, y, w, h) if enabled else False
+        p.draw.add_rect_filled(ImVec2(x, y), ImVec2(x + w, y + h), p.accent_a(0.16 if selected else 0.06 + (0.05 if hovered else 0.0)) if enabled or selected else pack(255, 255, 255, 0.035), 14.0)
+        p.draw.add_rect(ImVec2(x, y), ImVec2(x + w, y + h), p.accent_a(0.62 if selected else 0.25 + (0.18 if hovered else 0.0)) if enabled or selected else pack(170, 190, 210, 0.18), 14.0, 1.4 if selected else 1.0, 0)
+        p.dot(x + 20.0, y + 23.0, 4.0, p.accent_color if selected else p.text_secondary if enabled else p.text_muted)
+        title_color = p.text_white if selected else p.text_primary if enabled else p.text_muted
+        p.text("bold", 14.2, x + 32.0, y + 12.0, title, title_color)
+        p.text("small", 10.2, x + 18.0, y + 38.0, p.fit("small", 10.2, line1, w - 36.0), p.text_secondary if enabled or selected else p.text_muted, 0.92)
         p.text("small", 9.6, x + 18.0, y + 59.0, p.fit("small", 9.6, line2, w - 36.0), p.text_muted, 0.9)
         if selected:
             p.text("tech", 8.2, x + w - 62.0, y + 15.0, "SELECTED", p.accent_color, 0.9)
@@ -3229,14 +3317,56 @@ class FrostlineApp:
         p.text("bold", 20.0, x + 30.0, y + 36.0, "选择你的 AI 后端", p.text_white)
         p.text("small", 10.4, x + 30.0, y + 66.0, "只读进度查询自动执行；Maa-Agent 启动必须由你在「指挥」页逐次批准。不会执行任意命令或写普通文件，DSH 不再是必需组件。", p.text_secondary, 0.92)
         direct_draft = self.ai_draft_provider == PROVIDER_OPENAI_COMPATIBLE
+        dsh = self.dsh_snapshot if isinstance(getattr(self, "dsh_snapshot", None), dict) else {}
+        dsh_state = str(dsh.get("state") or "not_checked")
+        dsh_verifying = bool(dsh.get("verifying"))
+        dsh_ready = dsh_state == "ready"
+        dsh_probe_clickable = dsh_state in {"bridge_unverified", "bridge_not_ready", "unreachable"} and not dsh_verifying
+        dsh_enabled = dsh_ready or dsh_probe_clickable
+        if dsh_ready:
+            dsh_title = "DSH（可选 · 已验证可用）"
+            dsh_line1 = "可复用已有 DSH 登录会话，无需再填 Key；属于旧可选后端"
+            dsh_line2 = "仅你点击选择并保存后启用；不会自动切换或授予完全权限"
+        elif dsh_verifying:
+            dsh_title = "DSH（正在只读验证本地桥…）"
+            dsh_line1 = "检测到插件桥，正在本地验证；不会修改 profile 或自动切换"
+            dsh_line2 = "验证完成前请继续使用自选直连模型"
+        elif dsh_state == "bridge_unverified":
+            dsh_title = "DSH（检测到本地桥，点击验证）"
+            dsh_line1 = "只确认描述符格式与本机地址，尚未证明会话可用"
+            dsh_line2 = "点击进行一次只读探活；验证成功后才可选择"
+        elif dsh_state == "bridge_not_ready":
+            dsh_title = "DSH（桥可达，会话尚未就绪）"
+            dsh_line1 = str(dsh.get("label") or "DSH 专用会话尚未初始化完成")
+            dsh_line2 = "点击可重试；不影响自选直连，不会自动授予权限"
+        elif dsh_state == "unreachable":
+            dsh_title = "DSH（当前不可用，点击重试）"
+            dsh_line1 = str(dsh.get("label") or "本地桥当前无法连接")
+            dsh_line2 = "不会自动启动 DSH；继续使用自选直连模型即可"
+        elif dsh_state == "invalid_bridge":
+            dsh_title = "DSH（桥描述无效，不可选）"
+            dsh_line1 = "描述符不可读、格式无效或不是本机回环地址"
+            dsh_line2 = "不会显示或使用其中令牌；不影响自选直连"
+        elif dsh_state == "installed_no_bridge":
+            dsh_title = "DSH（已安装，未检测到可用桥）"
+            dsh_line1 = "发现 DSH 安装痕迹，但没有本仓库插件写的桥描述符"
+            dsh_line2 = "Frostline 不自动注册插件或修改 profile；可选旧后端保持不可用"
+        else:
+            dsh_title = "DSH（未检测到）"
+            dsh_line1 = "未发现 DSH 安装或插件桥；不是使用 Frostline 的前提"
+            dsh_line2 = "请直接使用自选 OpenAI 兼容/本地模型，无需安装 DSH"
         if self._draw_ai_provider_card(p, "provider_openai", "OpenAI 兼容 API / 本地模型", "DeepSeek API、OpenAI、OpenRouter、Ollama、LM Studio、vLLM 等", "用户提供 Base URL、模型名和 API Key；本地回环服务可免 Key", x + 24.0, y + 94.0, 464.0, direct_draft):
             self.ai_draft_provider = PROVIDER_OPENAI_COMPATIBLE
+            self._dsh_verify_requested = False
             self.ai_status = "已选择 OpenAI 兼容草稿；点击下方“保存 AI 配置”后生效。"
             self.ai_status_kind = "info"
-        if self._draw_ai_provider_card(p, "provider_dsh", "DSH（可选后端）", "保留原有 DSH 专用会话、插件桥和权限流程", "需要本机已安装并运行 DSH，且加载 arknights-progress 插件", x + 520.0, y + 94.0, 464.0, not direct_draft):
-            self.ai_draft_provider = PROVIDER_DSH
-            self.ai_status = "已选择 DSH 可选后端草稿；点击下方“保存 AI 配置”后生效。"
-            self.ai_status_kind = "info"
+        if self._draw_ai_provider_card(p, "provider_dsh", dsh_title, dsh_line1, dsh_line2, x + 520.0, y + 94.0, 464.0, not direct_draft, enabled=dsh_enabled):
+            if dsh_ready:
+                self.ai_draft_provider = PROVIDER_DSH
+                self.ai_status = "已选择已验证可用的 DSH 可选草稿；还需点击「保存 DSH 选择」才会写入生效。"
+                self.ai_status_kind = "info"
+            else:
+                self._request_dsh_for_use()
 
         active_provider = str(self.ai_config.get("provider") or PROVIDER_OPENAI_COMPATIBLE)
         active_label = "OpenAI 兼容（直接连接）" if active_provider == PROVIDER_OPENAI_COMPATIBLE else "DSH（可选后端）"
@@ -3247,30 +3377,41 @@ class FrostlineApp:
             self.ai_draft_base_url = self._draw_ai_text_field(p, "base_url", self.ai_draft_base_url, x + 32.0, y + 244.0, 944.0, placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1")
             self.ai_draft_model = self._draw_ai_text_field(p, "model", self.ai_draft_model, x + 32.0, y + 310.0, 944.0, placeholder="例如 deepseek-chat、gpt-4.1-mini、llama3.2（以服务商实际模型名为准）")
             self.ai_api_key_input = self._draw_ai_text_field(p, "api_key", self.ai_api_key_input, x + 32.0, y + 376.0, 944.0, password=True, placeholder="输入 API Key；仅保存到 Windows 凭据管理器，配置文件不保存明文")
-            save_clicked = self._draw_setup_button(p, "save_ai_direct", "保存 AI 配置", x + 32.0, y + 430.0, 184.0, 36.0)
-            test_clicked = self._draw_setup_button(p, "test_ai_direct", "测试连接", x + 228.0, y + 430.0, 154.0, 36.0)
+            save_clicked = self._draw_setup_button(p, "save_ai_direct", "保存 AI 配置", x + 32.0, y + 430.0, 170.0, 36.0)
+            test_clicked = self._draw_setup_button(p, "test_ai_direct", "测试连接", x + 210.0, y + 430.0, 130.0, 36.0)
+            discovering_local = str(self.local_model_snapshot.get("status") or "idle") == "searching"
+            discover_clicked = self._draw_setup_button(p, "discover_local_models", "正在发现…" if discovering_local else "发现本机模型", x + 348.0, y + 430.0, 160.0, 36.0, enabled=not discovering_local)
             clear_clicked = False
             credential_target = str(self.ai_config.get("credential_target") or "")
             clear_armed = bool(self.ai_key_present and self.ai_key_clear_confirmation.is_pending("ai_key", credential_target, self.now))
             if self.ai_key_present:
                 clear_label = "再次点击确认清除" if clear_armed else f"清除 Key · {credential_target[:8]}…"
-                clear_clicked = self._draw_setup_button(p, "clear_ai_key", clear_label, x + 394.0, y + 430.0, 190.0, 36.0)
-                p.text("small", 9.4, x + 596.0, y + 441.0, "远程须 HTTPS · http 仅回环 · 留空沿用", p.text_muted, 0.9)
+                clear_clicked = self._draw_setup_button(p, "clear_ai_key", clear_label, x + 516.0, y + 430.0, 184.0, 36.0)
+                p.text("small", 9.2, x + 710.0, y + 442.0, p.fit("small", 9.2, "远程须 HTTPS；http 仅回环；留空沿用", w - 734.0), p.text_muted, 0.9)
             else:
-                p.text("small", 9.4, x + 400.0, y + 441.0, "远程地址必须 HTTPS；http 仅允许本机回环。留空 Key 会沿用该地址已保存的凭据。", p.text_muted, 0.9)
-            hint = "模型建议：选择支持 tools/function calling 的模型才能查询进度或请求受控启动；服务明确拒绝工具时会自动降级为无工具纯聊天。"
+                p.text("small", 9.2, x + 516.0, y + 442.0, p.fit("small", 9.2, "远程必须 HTTPS；http 仅回环。留空 Key 沿用已存凭据。", w - 540.0), p.text_muted, 0.9)
+            hint = "模型建议：支持 tools/function calling 的模型才能查询进度或请求受控启动；明确拒绝工具时自动降级为无工具纯聊天。"
             p.text("small", 9.2, x + 32.0, y + 472.0, p.fit("small", 9.2, hint, w - 64.0), pack(*WARN), 0.92)
         else:
-            p.text("bold", 15.0, x + 32.0, y + 242.0, "DSH 模式保持原有授权流程", p.text_white)
-            p.text("small", 11.2, x + 32.0, y + 274.0, "选择后，「指挥」页继续连接 DSH 专用会话。只有用户点击“允许完全权限”后，Agent 才能访问本机命令、ADB 与模拟器。", p.text_secondary, 0.92)
-            p.text("small", 11.2, x + 32.0, y + 300.0, "直接 AI 模式不使用 DSH 的完全权限：只读查询自动执行；只有检测到 Maa-Agent 且你逐次批准后才受控启动，可独立停止。", p.text_secondary, 0.92)
-            save_clicked = self._draw_setup_button(p, "save_ai_dsh", "保存 DSH 选择", x + 32.0, y + 430.0, 184.0, 36.0)
+            save_clicked = False
+            test_clicked = False
+            discover_clicked = False
+            dsh_title_text = "DSH 已验证，可选择旧可选后端" if dsh_ready else "正在验证 DSH 本地桥…" if dsh_verifying else "DSH 当前未通过验证，不能保存为后端"
+            p.text("bold", 15.0, x + 32.0, y + 242.0, dsh_title_text, p.text_white if dsh_ready else pack(*WARN))
+            if dsh_ready:
+                dsh_body = "只读验证成功。选择并保存后，「指挥」页才会连接 DSH 专用会话。复用 DSH 登录不等于授权游戏控制：只有你另行点击“允许完全权限”后，旧 Agent 才能访问本机命令、ADB 与模拟器。"
+            else:
+                dsh_body = f"{dsh.get('label', 'DSH 不可用')}。{dsh.get('detail', '')}\n\nFrostline 不会自动安装 DSH、注册插件、修改 profile 或复制登录凭据。请继续使用自选直连模型；如你已运行 DSH，可点击上方 DSH 卡片重试只读验证。"
+            p.wrapped_text("regular", 10.8, x + 32.0, y + 274.0, dsh_body, p.text_secondary, 0.94, wrap_width=w - 64.0, shadow=False)
+            save_clicked = self._draw_setup_button(p, "save_ai_dsh", "保存 DSH 选择" if dsh_ready else "DSH 未验证，不能保存", x + 32.0, y + 430.0, 206.0, 36.0, enabled=dsh_ready)
         if save_clicked:
             self._save_ai_draft()
         if test_clicked:
             self.ai_worker.test_connection()
             self.ai_status = "已发起连接测试；将请求 Base URL 下的 /models，不会发送聊天消息。"
             self.ai_status_kind = "info"
+        if direct_draft and discover_clicked:
+            self._start_local_model_discovery()
         if direct_draft and clear_clicked:
             if clear_armed:
                 self._clear_ai_saved_key()
@@ -3281,7 +3422,7 @@ class FrostlineApp:
                     "10 秒内有效。路由配置不会自动删除，Key 内容不会显示。"
                 )
                 self.ai_status_kind = "info"
-        elif save_clicked or test_clicked or not direct_draft:
+        elif save_clicked or test_clicked or discover_clicked or not direct_draft:
             self.ai_key_clear_confirmation.cancel()
 
         status_y = y + 488.0
@@ -3311,6 +3452,7 @@ class FrostlineApp:
             ai_key_present=bool(getattr(self, "ai_key_present", False)),
             worker_error=self.worker_error,
             credential_error=getattr(self, "ai_key_check_error", "") or None,
+            dsh_status=public_dsh_snapshot(getattr(self, "dsh_snapshot", None)),
         )
         overall_color = pack(*SUCCESS) if report["overall"] == "app_ready" else pack(*ERROR) if report["overall"] == "needs_attention" else pack(*WARN)
         p.text("bold", 19.0, x + 30.0, y + 35.0, "环境健康与能力边界", p.text_white)
@@ -3329,22 +3471,23 @@ class FrostlineApp:
             "info": p.accent_color,
             "unverified": p.text_muted,
         }
-        gap = 14.0
-        card_w = (w - 48.0 - gap) * 0.5
-        card_h = 126.0
-        top = y + 100.0
-        for index, item in enumerate(report["items"][:6]):
-            cx = x + 24.0 + (index % 2) * (card_w + gap)
-            cy = top + (index // 2) * (card_h + 10.0)
+        gap_x = 14.0
+        gap_y = 6.0
+        card_w = (w - 48.0 - gap_x) * 0.5
+        card_h = 104.0
+        top = y + 96.0
+        for index, item in enumerate(report["items"][:8]):
+            cx = x + 24.0 + (index % 2) * (card_w + gap_x)
+            cy = top + (index // 2) * (card_h + gap_y)
             color = palette.get(item["status"], p.accent_color)
             p.draw.add_rect_filled(ImVec2(cx, cy), ImVec2(cx + card_w, cy + card_h), with_alpha(color, 0.065), 12.0)
             p.draw.add_rect(ImVec2(cx, cy), ImVec2(cx + card_w, cy + card_h), with_alpha(color, 0.34), 12.0, 1.0, 0)
-            p.draw.add_circle_filled(ImVec2(cx + 17.0, cy + 20.0), 3.6, color)
-            p.text("bold", 12.4, cx + 29.0, cy + 10.0, item["title"], p.text_white)
-            status_w = p.measure("small", 9.3, item["badge"])[0]
-            p.text("small", 9.3, cx + card_w - 14.0 - status_w, cy + 12.0, item["badge"], color, 0.98)
-            p.wrapped_text("regular", 10.0, cx + 14.0, cy + 34.0, item["summary"], p.text_secondary, 0.95, wrap_width=card_w - 28.0, shadow=False)
-            p.text("small", 9.2, cx + 14.0, cy + card_h - 23.0, p.fit("small", 9.2, item["action"], card_w - 28.0), color, 0.92)
+            p.draw.add_circle_filled(ImVec2(cx + 17.0, cy + 19.0), 3.4, color)
+            p.text("bold", 12.0, cx + 28.0, cy + 9.0, item["title"], p.text_white)
+            status_w = p.measure("small", 9.1, item["badge"])[0]
+            p.text("small", 9.1, cx + card_w - 14.0 - status_w, cy + 11.0, item["badge"], color, 0.98)
+            p.wrapped_text("regular", 9.7, cx + 14.0, cy + 32.0, item["summary"], p.text_secondary, 0.95, wrap_width=card_w - 28.0, shadow=False)
+            p.text("small", 9.0, cx + 14.0, cy + card_h - 21.0, p.fit("small", 9.0, item["action"], card_w - 28.0), color, 0.92)
 
         p.line(x + 28.0, y + h - 77.0, x + w - 28.0, y + h - 77.0, pack(160, 205, 238, 0.13), 1.0)
         p.text("small", 9.6, x + 30.0, y + h - 64.0, "本页只读取应用已加载的脱敏状态：不启动游戏/模拟器，不读取 Key 明文，不调用 doctor 或 ADB，不发送网络请求。", p.text_muted, 0.94)

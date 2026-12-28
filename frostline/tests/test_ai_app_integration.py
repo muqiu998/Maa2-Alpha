@@ -171,6 +171,126 @@ class AIAppIntegrationTests(unittest.TestCase):
         self.assertEqual(app.ai_secret_store.get_secret(target), SECRET)
         self.assertEqual(app.ai_worker.calls, 0)
 
+    def test_unverified_dsh_cannot_be_saved_as_active_backend(self):
+        import main
+
+        class _Worker:
+            def __init__(self):
+                self.calls = 0
+
+            def update_config(self, config):
+                self.calls += 1
+
+        app = object.__new__(main.FrostlineApp)
+        app.ai_secret_store = ai_settings.MemorySecretStore()
+        app.ai_draft_provider = "dsh"
+        app.ai_draft_base_url = ""
+        app.ai_draft_model = ""
+        app.ai_api_key_input = ""
+        app.ai_worker = _Worker()
+        app.ai_config = ai_settings.default_ai_config()
+        app.ai_status = ""
+        app.ai_status_kind = ""
+        app.dsh_snapshot = {"state": "installed_no_bridge"}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ai_config.json"
+            with patch.object(main, "AI_CONFIG_PATH", path):
+                app._save_ai_draft()
+            self.assertFalse(path.exists())
+        self.assertEqual(app.ai_status_kind, "error")
+        self.assertIn("尚未通过只读本地桥验证", app.ai_status)
+        self.assertEqual(app.ai_config["provider"], "openai_compatible")
+        self.assertEqual(app.ai_worker.calls, 0)
+
+    def test_poll_integrations_only_selects_dsh_after_user_requested_ready_verification(self):
+        import main
+
+        class _Dsh:
+            def __init__(self, state, generation):
+                self.state = state
+                self.generation = generation
+
+            def snapshot(self):
+                return {"state": self.state, "label": "label", "detail": "detail", "generation": self.generation, "verifying": False}
+
+        class _Local:
+            def snapshot(self):
+                return {"status": "idle", "results": [], "message": "", "generation": 0}
+
+        app = object.__new__(main.FrostlineApp)
+        app.ai_draft_provider = "openai_compatible"
+        app.ai_status = "unchanged"
+        app.ai_status_kind = "info"
+        app._dsh_generation = 0
+        app._dsh_verify_requested = False
+        app.local_model_discovery = _Local()
+        app._local_model_generation = 0
+        # Background auto-check becomes ready: visible state updates, provider intent does not.
+        app.dsh_integration = _Dsh("ready", 1)
+        app._poll_integrations()
+        self.assertEqual(app.ai_draft_provider, "openai_compatible")
+        self.assertEqual(app.ai_status, "unchanged")
+        self.assertEqual(app.dsh_snapshot["state"], "ready")
+        # Explicit click requested reuse; verified readiness selects only a draft, never saves.
+        app.ai_draft_provider = "openai_compatible"
+        app._dsh_verify_requested = True
+        app.dsh_integration = _Dsh("ready", 2)
+        app._poll_integrations()
+        self.assertEqual(app.ai_draft_provider, "dsh")
+        self.assertEqual(app.ai_status_kind, "ok")
+        self.assertIn("点击「保存 DSH 选择」", app.ai_status)
+        self.assertFalse(app._dsh_verify_requested)
+        # Failed explicit verification leaves direct draft unchanged and reports why.
+        app.ai_draft_provider = "openai_compatible"
+        app._dsh_verify_requested = True
+        app.dsh_integration = _Dsh("unreachable", 3)
+        app._poll_integrations()
+        self.assertEqual(app.ai_draft_provider, "openai_compatible")
+        self.assertEqual(app.ai_status_kind, "error")
+        self.assertIn("DSH 验证未通过", app.ai_status)
+
+    def test_discovered_local_model_fills_only_unsaved_draft_and_clears_draft_key(self):
+        import main
+
+        class _Dsh:
+            def snapshot(self):
+                return {"state": "not_installed", "generation": 0, "verifying": False}
+
+        class _Local:
+            def __init__(self, snapshot):
+                self.value = snapshot
+
+            def snapshot(self):
+                return self.value
+
+        app = object.__new__(main.FrostlineApp)
+        app.ai_draft_provider = "openai_compatible"
+        app.ai_draft_base_url = "https://old.invalid/v1"
+        app.ai_draft_model = "old-model"
+        app.ai_api_key_input = SECRET
+        app.ai_status = ""
+        app.ai_status_kind = ""
+        app.dsh_integration = _Dsh()
+        app._dsh_generation = 0
+        app._dsh_verify_requested = False
+        app._local_model_generation = 0
+        app.local_model_discovery = _Local({"status": "found", "generation": 1, "message": "found", "results": [{"name": "Ollama", "base_url": "http://127.0.0.1:11434/v1", "models": ["local-alpha", "local-beta"]}]})
+        app._poll_integrations()
+        self.assertEqual(app.ai_draft_base_url, "http://127.0.0.1:11434/v1")
+        self.assertEqual(app.ai_draft_model, "local-alpha")
+        self.assertEqual(app.ai_api_key_input, "")
+        self.assertEqual(app.ai_status_kind, "ok")
+        self.assertIn("Ollama · local-alpha", app.ai_status)
+        self.assertNotIn(SECRET, app.ai_status)
+        # If the user switched to DSH while discovery was running, never overwrite that draft.
+        app.ai_draft_provider = "dsh"
+        app.ai_draft_base_url = "https://kept.invalid/v1"
+        app.ai_draft_model = "kept-model"
+        app.local_model_discovery = _Local({"status": "found", "generation": 2, "message": "found", "results": [{"name": "Ollama", "base_url": "http://127.0.0.1:11434/v1", "models": ["local-alpha"]}]})
+        app._poll_integrations()
+        self.assertEqual(app.ai_draft_base_url, "https://kept.invalid/v1")
+        self.assertEqual(app.ai_draft_model, "kept-model")
+
     def test_failed_save_keeps_previous_backend_active(self):
         import main
 

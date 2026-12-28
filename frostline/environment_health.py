@@ -29,6 +29,7 @@ def build_health_report(
     ai_key_present: bool,
     worker_error: str | None = None,
     credential_error: str | None = None,
+    dsh_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     items: list[dict[str, str]] = []
     snapshot = snapshot if isinstance(snapshot, dict) else None
@@ -52,8 +53,17 @@ def build_health_report(
 
     # 2. AI backend and tool support. Never claim an untested model supports tools.
     provider = str(ai_config.get("provider") or "openai_compatible")
+    dsh_info = dsh_status if isinstance(dsh_status, dict) else {}
+    dsh_state = str(dsh_info.get("state") or "not_checked")
+    dsh_label = str(dsh_info.get("label") or "尚未检查 DSH 状态").strip()
+    dsh_detail = str(dsh_info.get("detail") or "").strip()
     if provider == "dsh":
-        items.append(_item("ai", "AI 后端", "info", "当前选择 DSH 可选后端；直接 OpenAI 兼容配置保留但不生效。", "确保本机 DSH 运行并加载进度插件；旧的授权流程保持不变。"))
+        if dsh_state == "ready":
+            items.append(_item("ai", "AI 后端", "ok", "当前选择 DSH 可选后端，已验证本地桥与会话可用；直接 OpenAI 兼容路由仍被保留。", "需要游戏控制时仍须遵守 DSH 自己的权限流程；也可切换到自选直连与 Frostline 逐次批准。"))
+        elif dsh_status is None:
+            items.append(_item("ai", "AI 后端", "info", "当前选择 DSH 可选后端；直接 OpenAI 兼容配置保留但不生效。", "确保本机 DSH 运行并加载进度插件；旧的授权流程保持不变。"))
+        else:
+            items.append(_item("ai", "AI 后端", "warning", f"当前配置选择 DSH，但会话当前未验证可用：{dsh_label}。{dsh_detail}", "可切换到自选 OpenAI 兼容/本机模型；DSH 验证成功并由你重新保存前，不要把该后端视为可用。"))
     elif not ai_snapshot.get("connected", False):
         error = str(ai_snapshot.get("config_error") or ai_config.get("model") or "尚未保存有效的直接 AI 配置。").strip()
         if ai_config.get("model"):
@@ -85,6 +95,19 @@ def build_health_report(
         items.append(_item("credential", "API Key 凭据", "ok", f"当前地址的 Key 已保存；凭据目标指纹 {fingerprint}。明文不会出现在配置、界面或审计中。", "可在「AI 设置」两次点击显式清除当前地址的 Key；清除不会自动删除路由配置。"))
     else:
         items.append(_item("credential", "API Key 凭据", "warning", f"当前凭据目标 {fingerprint} 没有找到已保存的 Key。", "远程服务需要重新输入并保存 Key；本地免 Key 服务可忽略。"))
+
+    # 3b. Optional DSH reuse is advice only; never auto-select it as provider.
+    if dsh_state == "ready":
+        dsh_item = _item("dsh", "DSH 可选会话", "ok", dsh_label + "。" + dsh_detail, "仅在你点击 DSH 卡片并保存后启用；不会自动切换，也不会自动授予完全权限。")
+    elif dsh_state in {"bridge_unverified", "bridge_not_ready"}:
+        dsh_item = _item("dsh", "DSH 可选会话", "info", dsh_label + "。" + dsh_detail, "在「AI 设置」点击 DSH 进行一次本地验证；当前默认直连和只读模式不变。")
+    elif dsh_state in {"unreachable", "invalid_bridge"}:
+        dsh_item = _item("dsh", "DSH 可选会话", "warning" if provider == "dsh" else "info", dsh_label + "。" + dsh_detail, "DSH 不可用不影响自选直连；确认 DSH 运行并可重试，必要时切回直连。")
+    elif dsh_state == "installed_no_bridge":
+        dsh_item = _item("dsh", "DSH 可选会话", "info", dsh_label + "。" + dsh_detail, "仅为可选旧后端；Frostline 不自动注册插件、不修改 profile，继续使用自选模型即可。")
+    else:
+        dsh_item = _item("dsh", "DSH 可选会话", "info", dsh_label + ("。" + dsh_detail if dsh_detail else "。"), "DSH 不是必需组件；不需要为了使用 Frostline 安装它。")
+    items.append(dsh_item)
 
     # 4. Bundled Maa-Agent application backend: only the application's static detection.
     backend = ai_snapshot.get("maa_backend") if isinstance(ai_snapshot.get("maa_backend"), dict) else {}
